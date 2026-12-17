@@ -1,6 +1,7 @@
 import type {AppMenuItemExtension} from '@opencloud-eu/web-pkg';
 import {describe, expect, it, vi} from 'vitest';
 import {unref} from 'vue';
+import type {RouteRecordRaw} from 'vue-router';
 
 const userStore: {user: {id: string} | null} = {user: {id: 'alice'}};
 
@@ -27,6 +28,21 @@ describe('app definition', () => {
     expect(routes).toMatchObject([
       {path: '/', name: 'matrix-chat-chat', meta: {authContext: 'user', title: 'Chat'}},
     ]);
+  });
+
+  it('passes the checked configuration from apps.yaml to the view', () => {
+    const {routes} = app.setup({
+      applicationConfig: {homeserverUrl: 'https://matrix.example.org/'},
+    });
+    expect((routes as RouteRecordRaw[])[0].props).toEqual({
+      config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
+    });
+  });
+
+  it('tells the view when the configuration is missing', () => {
+    expect((setup().routes as RouteRecordRaw[])[0].props).toEqual({
+      config: {ok: false, homeserverUrlProblem: 'missing'},
+    });
   });
 
   it('adds the entry "Chat" to the app menu for a signed-in user', () => {

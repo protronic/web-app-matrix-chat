@@ -1,6 +1,9 @@
 {
   "de": {
     "Chat": "Chat",
-    "There is nothing to show here yet.": "Hier gibt es noch nichts zu sehen."
+    "There is nothing to show here yet.": "Hier gibt es noch nichts zu sehen.",
+    "The chat is not set up yet.": "Der Chat ist noch nicht eingerichtet.",
+    "The address of the Matrix homeserver is missing. An administrator has to enter it as \"homeserverUrl\" in the configuration of the app \"matrix-chat\" (apps.yaml), for example https://matrix.example.org.": "Die Adresse des Matrix-Homeservers fehlt. Ein Administrator muss sie als „homeserverUrl“ in der Konfiguration der App „matrix-chat“ (apps.yaml) eintragen, zum Beispiel https://matrix.example.org.",
+    "The address of the Matrix homeserver is not valid. An administrator has to enter it as \"homeserverUrl\" in the configuration of the app \"matrix-chat\" (apps.yaml): a complete address starting with https:// and without user name, password, query or fragment, for example https://matrix.example.org.": "Die Adresse des Matrix-Homeservers ist ungültig. Ein Administrator muss sie als „homeserverUrl“ in der Konfiguration der App „matrix-chat“ (apps.yaml) eintragen: eine vollständige Adresse, die mit https:// beginnt und weder Benutzername, Passwort, Query noch Fragment enthält, zum Beispiel https://matrix.example.org."
   }
 }

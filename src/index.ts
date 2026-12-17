@@ -9,11 +9,15 @@ import type {RouteRecordRaw} from 'vue-router';
 import {useGettext} from 'vue3-gettext';
 import translations from '../l10n/translations.json';
 import {appId, appPath, chatRouteName} from './app';
+import {parseChatConfig} from './config';
 
 export default defineWebApplication({
-  setup() {
+  setup({applicationConfig}) {
     const {$gettext} = useGettext();
     const userStore = useUserStore();
+
+    // From `config` of the app in apps.yaml; the view explains what is missing or wrong.
+    const config = parseChatConfig(applicationConfig);
 
     const appInfo: ApplicationInformation = {
       id: appId,
@@ -27,6 +31,7 @@ export default defineWebApplication({
         name: chatRouteName,
         // Loaded when the chat is opened, not with every page of OpenCloud.
         component: () => import('./views/ChatView.vue'),
+        props: {config},
         meta: {
           // The chat belongs to the signed-in OpenCloud user.
           authContext: 'user',
