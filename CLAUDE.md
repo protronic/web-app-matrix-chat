@@ -11,8 +11,9 @@ Extension um (dort „Step 1“ bis „Step 4“), der Abgleich der Raum-Mitglie
 ein eigener Dienst und gehört nicht hierher.
 
 ## Rahmen
-- Zielplattform: OpenCloud 9.3. Die dazu passenden Versionen von Web, `web-pkg` und
-  Extension-SDK nachschlagen, nicht raten.
+- Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
+  `services/web/Makefile` in opencloud-eu/opencloud, Tag `v9.3.0`). Bei einer neuen Zielversion
+  dort nachschlagen, nicht raten.
 - Homeserver: Tuwunel 2.1.1 mit eingebautem OIDC-Server (neue Matrix-Anmeldung, MSC2965).
   Die Adresse des Homeservers kommt aus der Konfiguration der App, nie fest im Code.
 - Kein iframe und keine stille Anmeldung im iframe: Die Abschlussseite der Anmeldung
@@ -32,11 +33,22 @@ ein eigener Dienst und gehört nicht hierher.
 - Code und Kommentare englisch, Oberflächentexte deutsch und englisch.
 
 ## Befehle
-Mit dem Grundgerüst festlegen und hier nachtragen. Vorgesehen wie in den anderen Extensions:
-- Abhängigkeiten: `pnpm install` (Lockfile `pnpm-lock.yaml` mitpflegen)
-- Build, Typprüfung und Unit-Tests: `pnpm run check`
-- Browser-Test im Harness mit Playwright, Chromium aus `HARNESS_CHROMIUM` (kein
-  `playwright install`)
+- Abhängigkeiten: `pnpm install` (Lockfile `pnpm-lock.yaml` mitpflegen; im CI
+  `pnpm install --frozen-lockfile`)
+- Build (nach `dist/web`), Typprüfung und Unit-Tests: `pnpm run check`
+  (einzeln: `pnpm run build`, `pnpm run check:types`, `pnpm run test`)
+- Browser-Test im Harness: `pnpm run test:harness` (Playwright, Chromium aus `HARNESS_CHROMIUM`,
+  kein `playwright install`). Der Test startet die Harness-Seite selbst (`pnpm run harness`,
+  Port 5325); Ergebnisse von Fehlläufen liegen in `tests/harness/results/`.
+
+## Aufbau
+- `src/index.ts`: App-Definition (Menüeintrag, Route), `src/app.ts`: App-Id und Namen,
+  `src/views/`: Ansichten. Texte englisch im Code (`$gettext`), deutsch in
+  `l10n/translations.json`; ein Unit-Test prüft, dass keine Übersetzung fehlt.
+- `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
+- `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
+  Laufzeitumgebung nach), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`:
+  keine Anfragen an fremde Server, keine Fehler in der Konsole).
 
 ## Einsatz
 Gebaut und ausgerollt wird in protronic/opencloud-compose (`web-app-submodules/build-web-extensions.sh`,

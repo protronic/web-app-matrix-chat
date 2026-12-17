@@ -1,0 +1,42 @@
+{
+  "name": "matrix-chat",
+  "version": "0.1.0",
+  "description": "OpenCloud web extension that brings a Matrix chat into OpenCloud",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "dev": "vite build --watch --mode development",
+    "build": "vite build",
+    "check:types": "vue-tsc --noEmit",
+    "test": "vitest run",
+    "check": "pnpm run build && pnpm run check:types && pnpm run test",
+    "harness": "vite --config vite.harness.config.ts",
+    "test:harness": "playwright test"
+  },
+  "keywords": [
+    "opencloud",
+    "matrix",
+    "chat"
+  ],
+  "dependencies": {
+    "vue": "3.5.47"
+  },
+  "devDependencies": {
+    "@opencloud-eu/extension-sdk": "9.0.0",
+    "@opencloud-eu/tsconfig": "9.0.0",
+    "@opencloud-eu/web-pkg": "9.0.0",
+    "@playwright/test": "1.65.2",
+    "@types/node": "24.19.5",
+    "@vitejs/plugin-vue": "6.1.1",
+    "typescript": "6.0.3",
+    "vite": "8.4.1",
+    "vitest": "5.1.2",
+    "vue-router": "5.6.1",
+    "vue-tsc": "3.3.14",
+    "vue3-gettext": "4.0.1"
+  },
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "packageManager": "pnpm@11.9.0"
+}
