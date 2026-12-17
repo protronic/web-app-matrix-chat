@@ -15,6 +15,8 @@ export type HarnessOptions = {
    * `?homeserverUrl=…` and `?elementWebUrl=…`. A key that is not given is not set.
    */
   applicationConfig: Record<string, unknown>;
+  /** Id of the signed-in OpenCloud user (`?user=…`), `alice-id` by default. */
+  userId: string;
 };
 
 export function readHarnessOptions(search: string): HarnessOptions {
@@ -26,16 +28,22 @@ export function readHarnessOptions(search: string): HarnessOptions {
   return {
     language: params.get('lang') ?? 'en',
     applicationConfig,
+    userId: params.get('user') ?? 'alice-id',
   };
 }
 
 /**
  * Stands for the runtime of OpenCloud Web: mounts a view of the app with what
- * the host provides to it: the translation mechanism and the configuration of
- * the app, checked and passed as a route prop like in `src/index.ts`.
+ * the host provides to it: the translation mechanism and, as route props like
+ * in `src/index.ts`, the checked configuration of the app, the signed-in user
+ * and the return page of the sign-in (served from `public/` like in OpenCloud).
  */
 export function mountInRuntime(view: Component, options: HarnessOptions, target: string): App {
-  const app = createApp(view, {config: parseChatConfig(options.applicationConfig)});
+  const app = createApp(view, {
+    config: parseChatConfig(options.applicationConfig),
+    userId: options.userId,
+    redirectUri: new URL('signin-callback.html', window.location.href.split(/[?#]/)[0]).href,
+  });
   app.use(
     createGettext({
       defaultLanguage: options.language,

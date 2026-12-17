@@ -1,9 +1,20 @@
 {
   "de": {
     "Chat": "Chat",
-    "There is nothing to show here yet.": "Hier gibt es noch nichts zu sehen.",
     "The chat is not set up yet.": "Der Chat ist noch nicht eingerichtet.",
     "The address of the Matrix homeserver is missing. An administrator has to enter it as \"homeserverUrl\" in the configuration of the app \"matrix-chat\" (apps.yaml), for example https://matrix.example.org.": "Die Adresse des Matrix-Homeservers fehlt. Ein Administrator muss sie als „homeserverUrl“ in der Konfiguration der App „matrix-chat“ (apps.yaml) eintragen, zum Beispiel https://matrix.example.org.",
-    "The address of the Matrix homeserver is not valid. An administrator has to enter it as \"homeserverUrl\" in the configuration of the app \"matrix-chat\" (apps.yaml): a complete address starting with https:// and without user name, password, query or fragment, for example https://matrix.example.org.": "Die Adresse des Matrix-Homeservers ist ungültig. Ein Administrator muss sie als „homeserverUrl“ in der Konfiguration der App „matrix-chat“ (apps.yaml) eintragen: eine vollständige Adresse, die mit https:// beginnt und weder Benutzername, Passwort, Query noch Fragment enthält, zum Beispiel https://matrix.example.org."
+    "The address of the Matrix homeserver is not valid. An administrator has to enter it as \"homeserverUrl\" in the configuration of the app \"matrix-chat\" (apps.yaml): a complete address starting with https:// and without user name, password, query or fragment, for example https://matrix.example.org.": "Die Adresse des Matrix-Homeservers ist ungültig. Ein Administrator muss sie als „homeserverUrl“ in der Konfiguration der App „matrix-chat“ (apps.yaml) eintragen: eine vollständige Adresse, die mit https:// beginnt und weder Benutzername, Passwort, Query noch Fragment enthält, zum Beispiel https://matrix.example.org.",
+    "Sign in": "Anmelden",
+    "Sign out": "Abmelden",
+    "Signed in as": "Angemeldet als",
+    "Signing in to the chat opens a small window and uses the OpenCloud account. No password is needed.": "Die Anmeldung am Chat öffnet ein kleines Fenster und verwendet das OpenCloud-Konto. Ein Passwort ist nicht nötig.",
+    "Signing in … Please finish the sign-in in the window that has opened.": "Anmeldung läuft … Bitte die Anmeldung im geöffneten Fenster abschließen.",
+    "The browser has blocked the sign-in window. Please allow pop-ups for this page and try again.": "Der Browser hat das Anmeldefenster blockiert. Bitte Pop-ups für diese Seite erlauben und es erneut versuchen.",
+    "The sign-in window was closed before the sign-in was finished.": "Das Anmeldefenster wurde geschlossen, bevor die Anmeldung abgeschlossen war.",
+    "The sign-in took too long and was cancelled.": "Die Anmeldung hat zu lange gedauert und wurde abgebrochen.",
+    "The sign-in was refused.": "Die Anmeldung wurde abgelehnt.",
+    "The Matrix homeserver cannot be reached. Please try again later.": "Der Matrix-Homeserver ist nicht erreichbar. Bitte später erneut versuchen.",
+    "The chat session has expired. Please sign in again.": "Die Chat-Sitzung ist abgelaufen. Bitte erneut anmelden.",
+    "The sign-in failed. Please try again.": "Die Anmeldung ist fehlgeschlagen. Bitte erneut versuchen."
   }
 }

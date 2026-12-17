@@ -4,12 +4,23 @@ import {
   defineWebApplication,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
-import {computed} from 'vue';
+import {computed, watch} from 'vue';
 import type {RouteRecordRaw} from 'vue-router';
 import {useGettext} from 'vue3-gettext';
 import translations from '../l10n/translations.json';
 import {appId, appPath, chatRouteName} from './app';
+import {browserDeps} from './auth/browser';
+import {followOwner} from './auth/session';
 import {parseChatConfig} from './config';
+
+/**
+ * Address of the static return page of the sign-in (`public/signin-callback.html`),
+ * the redirect URI at the homeserver. The extension SDK puts the scripts of the
+ * app into `js/` and the files from `public/` next to that folder, so in
+ * OpenCloud this is `https://<host>/assets/apps/matrix-chat/signin-callback.html`.
+ */
+export const redirectUri = new URL(/* @vite-ignore */ '../signin-callback.html', import.meta.url)
+  .href;
 
 export default defineWebApplication({
   setup({applicationConfig}) {
@@ -18,6 +29,16 @@ export default defineWebApplication({
 
     // From `config` of the app in apps.yaml; the view explains what is missing or wrong.
     const config = parseChatConfig(applicationConfig);
+
+    // The session at the homeserver belongs to the OpenCloud user. This runs with
+    // every page of OpenCloud, also when the chat is not open: OpenCloud Web has
+    // no hook for the sign-out, but it empties the user store before it leaves
+    // for the identity provider. `sync`, so that the revocation is sent before that.
+    watch(
+      () => userStore.user?.id,
+      (id, previousId) => void followOwner(browserDeps(), id, previousId),
+      {immediate: true, flush: 'sync'},
+    );
 
     const appInfo: ApplicationInformation = {
       id: appId,
@@ -31,7 +52,7 @@ export default defineWebApplication({
         name: chatRouteName,
         // Loaded when the chat is opened, not with every page of OpenCloud.
         component: () => import('./views/ChatView.vue'),
-        props: {config},
+        props: () => ({config, redirectUri, userId: userStore.user?.id}),
         meta: {
           // The chat belongs to the signed-in OpenCloud user.
           authContext: 'user',

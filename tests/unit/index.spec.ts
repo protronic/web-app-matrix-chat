@@ -15,6 +15,10 @@ vi.mock('vue3-gettext', () => ({
 
 const {default: app} = await import('../../src/index');
 
+/** The props the route passes to the view right now. */
+const viewProps = (routes: unknown) =>
+  ((routes as RouteRecordRaw[])[0].props as () => Record<string, unknown>)();
+
 describe('app definition', () => {
   const setup = () => app.setup({applicationConfig: {}});
 
@@ -34,13 +38,16 @@ describe('app definition', () => {
     const {routes} = app.setup({
       applicationConfig: {homeserverUrl: 'https://matrix.example.org/'},
     });
-    expect((routes as RouteRecordRaw[])[0].props).toEqual({
+    userStore.user = {id: 'alice'};
+    expect(viewProps(routes)).toEqual({
       config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
+      redirectUri: expect.stringMatching(/\/signin-callback\.html$/),
+      userId: 'alice',
     });
   });
 
   it('tells the view when the configuration is missing', () => {
-    expect((setup().routes as RouteRecordRaw[])[0].props).toEqual({
+    expect(viewProps(setup().routes)).toMatchObject({
       config: {ok: false, homeserverUrlProblem: 'missing'},
     });
   });

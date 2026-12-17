@@ -45,6 +45,14 @@ ein eigener Dienst und gehört nicht hierher.
 - `src/index.ts`: App-Definition (Menüeintrag, Route), `src/app.ts`: App-Id und Namen,
   `src/views/`: Ansichten. Texte englisch im Code (`$gettext`), deutsch in
   `l10n/translations.json`; ein Unit-Test prüft, dass keine Übersetzung fehlt.
+- `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
+  `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
+  Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
+- `public/`: statische Dateien, landen unverändert in `dist/web`. `signin-callback.html` ist die
+  Redirect-URI der Anmeldung (`https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html`);
+  sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
+- `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel) für Unit-Tests
+  (als `fetch`) und Harness (Fixture `homeserver`).
 - `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`:

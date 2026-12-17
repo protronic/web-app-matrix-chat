@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Chat</title>
+  </head>
+  <body>
+    <!--
+      Redirect URI of the sign-in at the Matrix homeserver. The page runs in the
+      popup, passes the answer to the window that opened it and closes itself.
+      Not named oidc-callback.html: OpenCloud rewrites files of that name.
+    -->
+    <p lang="en">The sign-in is finished. This window can be closed.</p>
+    <p lang="de">Die Anmeldung ist abgeschlossen. Dieses Fenster kann geschlossen werden.</p>
+    <script src="./signin-callback.js"></script>
+  </body>
+</html>

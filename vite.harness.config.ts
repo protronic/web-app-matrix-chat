@@ -9,6 +9,8 @@ export const harnessPort = 5325;
 // the app in a mocked runtime, without OpenCloud and without Module Federation.
 export default defineConfig({
   root: 'tests/harness',
+  // The static files of the app, among them the return page of the sign-in.
+  publicDir: fileURLToPath(new URL('public', import.meta.url)),
   plugins: [vue()],
   server: {
     host: '127.0.0.1',
