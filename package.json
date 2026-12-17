@@ -23,12 +23,15 @@
     "vue": "3.5.47"
   },
   "devDependencies": {
+    "@opencloud-eu/design-system": "9.0.0",
     "@opencloud-eu/extension-sdk": "9.0.0",
     "@opencloud-eu/tsconfig": "9.0.0",
     "@opencloud-eu/web-pkg": "9.0.0",
     "@playwright/test": "1.65.2",
+    "@tailwindcss/vite": "4.3.5",
     "@types/node": "24.19.5",
     "@vitejs/plugin-vue": "6.1.1",
+    "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "vite": "8.4.1",
     "vitest": "5.1.2",

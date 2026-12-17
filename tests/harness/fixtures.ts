@@ -1,4 +1,4 @@
-import {test as base, expect} from '@playwright/test';
+import {test as base, expect, type Page} from '@playwright/test';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
 
 /** Address of the mocked homeserver; no such server exists. */
@@ -51,12 +51,15 @@ export const test = base.extend<HarnessFixtures>({
     });
     await context.route(`${homeserverUrl}/**`, async (route) => {
       const request = route.request();
+      // `homeserver.setUnreachable(true)`: as without a network.
+      if (homeserver.isUnreachable()) return route.abort('connectionfailed');
       const response = await homeserver.respond({
         method: request.method(),
         url: request.url(),
         headers: request.headers(),
         body: request.postData(),
       });
+      if (homeserver.isUnreachable()) return route.abort('connectionfailed').catch(() => {});
       // The page may be gone by now (a held `/sync` at the end of a test).
       await route.fulfill(response).catch(() => {});
     });
@@ -78,3 +81,25 @@ export const test = base.extend<HarnessFixtures>({
 });
 
 export {expect};
+
+/** Address of the harness page with the mocked homeserver configured, plus more options. */
+export const chatUrl = (options: Record<string, string> = {}) =>
+  `./?${new URLSearchParams({homeserverUrl, ...options})}`;
+
+/** Clicks "Sign in" and waits until the popup has closed itself and the chat has its rooms. */
+export async function signIn(page: Page) {
+  const popupOpened = page.waitForEvent('popup');
+  await page.getByTestId('matrix-chat-sign-in').click();
+  const popup = await popupOpened;
+  if (!popup.isClosed()) await popup.waitForEvent('close');
+  await expect(page.getByTestId('matrix-chat-connection')).toHaveAttribute('data-state', 'ready');
+}
+
+/**
+ * The browser itself reports every request that failed in the console. Where a
+ * test provokes that, these are the expected entries; they are taken off the list.
+ */
+export function expectOnlyFailedRequests(pageErrors: string[]) {
+  for (const error of pageErrors) expect(error).toContain('Failed to load resource');
+  pageErrors.length = 0;
+}

@@ -16,8 +16,12 @@ vi.mock('vue3-gettext', () => ({
 const {default: app} = await import('../../src/index');
 
 /** The props the route passes to the view right now. */
-const viewProps = (routes: unknown) =>
-  ((routes as RouteRecordRaw[])[0].props as () => Record<string, unknown>)();
+const viewProps = (routes: unknown, params: Record<string, string> = {}) =>
+  (
+    (routes as RouteRecordRaw[])[0].props as (route: {
+      params: Record<string, string>;
+    }) => Record<string, unknown>
+  )({params});
 
 describe('app definition', () => {
   const setup = () => app.setup({applicationConfig: {}});
@@ -30,7 +34,7 @@ describe('app definition', () => {
     const {routes} = setup();
     expect(routes).toHaveLength(1);
     expect(routes).toMatchObject([
-      {path: '/', name: 'matrix-chat-chat', meta: {authContext: 'user', title: 'Chat'}},
+      {path: '/:roomId?', name: 'matrix-chat-chat', meta: {authContext: 'user', title: 'Chat'}},
     ]);
   });
 
@@ -43,7 +47,15 @@ describe('app definition', () => {
       config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
       redirectUri: expect.stringMatching(/\/signin-callback\.html$/),
       userId: 'alice',
+      roomId: undefined,
     });
+  });
+
+  it('passes the room of the address to the view', () => {
+    expect(viewProps(setup().routes, {roomId: '!room:matrix.example.org'})).toMatchObject({
+      roomId: '!room:matrix.example.org',
+    });
+    expect(viewProps(setup().routes, {roomId: ''})).toMatchObject({roomId: ''});
   });
 
   it('tells the view when the configuration is missing', () => {

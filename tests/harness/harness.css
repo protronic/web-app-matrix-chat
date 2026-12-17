@@ -1,0 +1,7 @@
+/*
+ * The components of the design system are styled with utility classes of
+ * Tailwind. Their style sheet does not contain them: OpenCloud Web builds them
+ * for all of its pages, the harness does the same here for the components.
+ */
+@import '@opencloud-eu/design-system/tailwind';
+@source '../../node_modules/@opencloud-eu/design-system/dist';

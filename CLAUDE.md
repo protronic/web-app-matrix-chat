@@ -44,9 +44,19 @@ ein eigener Dienst und gehört nicht hierher.
   Port 5325); Ergebnisse von Fehlläufen liegen in `tests/harness/results/`.
 
 ## Aufbau
-- `src/index.ts`: App-Definition (Menüeintrag, Route), `src/app.ts`: App-Id und Namen,
-  `src/views/`: Ansichten. Texte englisch im Code (`$gettext`), deutsch in
-  `l10n/translations.json`; ein Unit-Test prüft, dass keine Übersetzung fehlt.
+- `src/index.ts`: App-Definition (Menüeintrag, Route `/:roomId?`, der gewählte Raum steht in der
+  Adresse), `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die Ansicht mit Sitzung und
+  Zuständen. Texte englisch im Code (`$gettext`), deutsch in `l10n/translations.json`; ein
+  Unit-Test prüft, dass keine Übersetzung fehlt.
+- `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht, Eingabefeld,
+  Zustandshinweis. Sie verwenden die global registrierten Komponenten des Design-Systems
+  (`oc-button`, `oc-list`, `oc-textarea`, `oc-spinner`, `oc-icon`, `oc-avatar`, …) und
+  `router-link`; nichts davon wird importiert (weder Design-System noch vue-router gehören ins
+  Bundle, vue-router teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`.
+  Nachrichten nur über Text-Interpolation, kein `v-html`.
+- `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
+  `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau).
+  `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
 - `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
   `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
   Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
@@ -65,7 +75,9 @@ ein eigener Dienst und gehört nicht hierher.
   Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`.
 - `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
-  Laufzeitumgebung nach), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`:
+  Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
+  Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
+  `elementWebUrl`, `user`), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`:
   keine Anfragen an fremde Server, keine Fehler in der Konsole).
 
 ## Einsatz

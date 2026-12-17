@@ -1,3 +1,5 @@
+import './harness.css';
+import '@opencloud-eu/design-system/dist/design-system.css';
 import ChatView from '../../src/views/ChatView.vue';
 import {mountInRuntime, readHarnessOptions} from './runtime';
 

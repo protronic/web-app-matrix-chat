@@ -48,11 +48,17 @@ export default defineWebApplication({
 
     const routes: RouteRecordRaw[] = [
       {
-        path: '/',
+        // The open room is part of the address: reloading and "back" keep it.
+        path: '/:roomId?',
         name: chatRouteName,
         // Loaded when the chat is opened, not with every page of OpenCloud.
         component: () => import('./views/ChatView.vue'),
-        props: () => ({config, redirectUri, userId: userStore.user?.id}),
+        props: (route) => ({
+          config,
+          redirectUri,
+          userId: userStore.user?.id,
+          roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
+        }),
         meta: {
           // The chat belongs to the signed-in OpenCloud user.
           authContext: 'user',

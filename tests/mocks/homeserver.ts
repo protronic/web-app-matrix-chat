@@ -850,11 +850,16 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       room.changedAt = ++stream;
       changed();
     },
-    /** Used as `fetch`: lets every request fail as if there were no network, or ends that. */
+    /**
+     * Lets every request fail as if there were no network, or ends that. As
+     * `fetch` the mock fails by itself; whoever answers requests with `respond`
+     * (the harness) asks `isUnreachable` and lets the request fail.
+     */
     setUnreachable(value: boolean) {
       unreachable = value;
       changed();
     },
+    isUnreachable: () => unreachable,
     authorize,
     requests,
     /** Devices (sessions) the server knows. */

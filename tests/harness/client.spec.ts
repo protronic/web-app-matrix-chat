@@ -41,12 +41,14 @@ test('loads matrix-js-sdk after the sign-in only and shows the rooms of the home
   await signIn(page);
   const connection = page.getByTestId('matrix-chat-connection');
   await expect(connection).toHaveAttribute('data-state', 'ready');
-  await expect(connection).toHaveText('Rooms: 2, invitations: 1');
+  // The space is no chat room.
+  await expect(page.getByTestId('matrix-chat-room')).toHaveCount(2);
+  await expect(page.getByTestId('matrix-chat-invite')).toHaveCount(1);
   expect(sdkRequests.length).toBeGreaterThan(0);
 
   // The state follows the homeserver.
   homeserver.addRoom({id: '!c:x', name: 'Gamma'});
-  await expect(connection).toHaveText('Rooms: 3, invitations: 1');
+  await expect(page.getByTestId('matrix-chat-room')).toHaveCount(3);
 
   // Tokens travel in the header only.
   const {accessToken} = homeserver.devices[0];
@@ -68,16 +70,18 @@ test('shows the German texts for the state of the chat', async ({page, homeserve
   const popupOpened = page.waitForEvent('popup');
   await page.getByRole('button', {name: 'Anmelden'}).click();
   await popupOpened;
-  await expect(page.getByTestId('matrix-chat-connection')).toHaveText('Räume: 1, Einladungen: 0');
+  await expect(page.getByTestId('matrix-chat-rooms')).toContainText('Räume');
+  await expect(page.getByTestId('matrix-chat-room')).toHaveCount(1);
+  await expect(page.getByTestId('matrix-chat-connection')).toContainText('Kein Raum gewählt');
 });
 
 test('starts the client again after a reload', async ({page, homeserver}) => {
   homeserver.addRoom({id: '!a:x', name: 'Alpha'});
   await page.goto(chat);
   await signIn(page);
-  await expect(page.getByTestId('matrix-chat-connection')).toHaveText('Rooms: 1, invitations: 0');
+  await expect(page.getByTestId('matrix-chat-room')).toHaveCount(1);
   await page.reload();
-  await expect(page.getByTestId('matrix-chat-connection')).toHaveText('Rooms: 1, invitations: 0');
+  await expect(page.getByTestId('matrix-chat-room')).toHaveCount(1);
 });
 
 test('stops the client on sign-out', async ({page, homeserver}) => {
@@ -114,8 +118,8 @@ test('tells when the homeserver does not answer the chat', async ({
   await context.route(`${homeserverUrl}/_matrix/client/**`, (route) => route.abort());
   await page.reload();
   await expect(connection).toHaveAttribute('data-state', 'unreachable');
-  await expect(connection).toHaveText(
-    'The Matrix homeserver cannot be reached. The chat keeps trying.',
+  await expect(page.getByTestId('matrix-chat-unreachable')).toContainText(
+    'The Matrix homeserver cannot be reached.',
   );
   await expect(page.getByTestId('matrix-chat-user-id')).toBeVisible();
 
