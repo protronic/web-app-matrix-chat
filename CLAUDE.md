@@ -1,0 +1,55 @@
+# Hinweise für Claude
+
+## Projekt
+OpenCloud-Web-Extension „Chat“ (App-Id `matrix-chat`): ein Matrix-Chat als Teil von OpenCloud.
+Die Benutzer melden sich mit ihrem OpenCloud-Konto an (Keycloak, über den OIDC-Server des
+Homeservers Tuwunel). Der Chat soll Spaces und Dateien kennen und die Dialoge von OpenCloud nutzen.
+
+Plan und Entscheidungen stehen in protronic/opencloud-compose: `matrix/PLAN.md` auf dem Branch
+`feat/matrix-tuwunel` und Issue protronic/opencloud-compose#29. Dieses Repository setzt die
+Extension um (dort „Step 1“ bis „Step 4“), der Abgleich der Raum-Mitglieder mit den Spaces ist
+ein eigener Dienst und gehört nicht hierher.
+
+## Rahmen
+- Zielplattform: OpenCloud 9.3. Die dazu passenden Versionen von Web, `web-pkg` und
+  Extension-SDK nachschlagen, nicht raten.
+- Homeserver: Tuwunel 2.1.1 mit eingebautem OIDC-Server (neue Matrix-Anmeldung, MSC2965).
+  Die Adresse des Homeservers kommt aus der Konfiguration der App, nie fest im Code.
+- Kein iframe und keine stille Anmeldung im iframe: Die Abschlussseite der Anmeldung
+  (`/_tuwunel/oidc/_complete`) darf nicht in einem Frame angezeigt werden. Angemeldet wird über
+  ein Popup.
+- Räume sind nicht verschlüsselt, der Server lehnt Verschlüsselung ab. Kein Krypto-Code und
+  kein WASM dafür in der App.
+- Element Web bleibt der vollständige Client in einem eigenen Tab. Die Extension baut Element
+  nicht nach; für Threads, Anrufe und Einstellungen verweist sie dorthin.
+- Alles wird mit der App ausgeliefert, nichts von fremden Servern (CSP). In der CSP von OpenCloud
+  steht der Homeserver nur unter `connect-src`: Bilder und Avatare mit dem Zugriffstoken laden
+  und als `blob:` anzeigen.
+- Zugriffstoken nie in Adressen, Protokollausgaben oder Fehlermeldungen.
+- Abhängigkeiten mit exakter Version, pnpm mit `pnpm-lock.yaml`. Node 24 und pnpm 11.9.0 wie im
+  Build von opencloud-compose.
+- Reine Logik (Anmeldung, Zustände, Formatierung) ohne Vue schreiben und mit Unit-Tests abdecken.
+- Code und Kommentare englisch, Oberflächentexte deutsch und englisch.
+
+## Befehle
+Mit dem Grundgerüst festlegen und hier nachtragen. Vorgesehen wie in den anderen Extensions:
+- Abhängigkeiten: `pnpm install` (Lockfile `pnpm-lock.yaml` mitpflegen)
+- Build, Typprüfung und Unit-Tests: `pnpm run check`
+- Browser-Test im Harness mit Playwright, Chromium aus `HARNESS_CHROMIUM` (kein
+  `playwright install`)
+
+## Einsatz
+Gebaut und ausgerollt wird in protronic/opencloud-compose (`web-app-submodules/build-web-extensions.sh`,
+Ausgabe `dist/web`, Zielordner `matrix-chat`). Was dort nötig ist (Submodul, Build-Liste,
+`apps.yaml`, CSP, Tuwunel-Variablen), gehört in ein Issue oder einen PR dort; im PR hier
+aufschreiben.
+
+## Arbeiten über GitHub (AI Coding Agent: Labels `ai:claude`, `ai:claude-opus`, `ai:mistral` bzw. Kommentar `@…`)
+- Antworte in Issues und PRs auf Deutsch.
+- Nicht selbst committen oder pushen; gemergt wird nach Review durch einen Menschen.
+- Ist eine Anforderung unklar, ändere nichts und formuliere die Rückfragen in deiner
+  Zusammenfassung, statt zu raten.
+- Im CI gibt es weder Homeserver noch Keycloak noch OpenCloud. Was sich nur dort zeigt, im PR
+  unter „Von einem Menschen zu prüfen“ auflisten und nicht als geprüft ausgeben.
+- Vor der Zusammenfassung `pnpm run check` und den Browser-Test ausführen und das Ergebnis nennen.
+- Keine Änderungen an `.github/`, außer das Issue verlangt es ausdrücklich.

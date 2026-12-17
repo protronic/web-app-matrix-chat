@@ -1,0 +1,4 @@
+node_modules/
+dist/
+test/harness/screenshots/
+*.log
