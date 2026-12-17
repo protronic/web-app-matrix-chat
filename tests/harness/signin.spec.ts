@@ -50,11 +50,17 @@ test('signs in through the popup, which closes itself', async ({page, homeserver
 test('keeps the session after a reload', async ({page, homeserver}) => {
   await page.goto(chat());
   await signIn(page);
-  const requests = homeserver.requests.length;
+  // Requests of the sign-in; the chat itself asks the homeserver all the time.
+  const signInRequests = () =>
+    homeserver.requests.filter((request) =>
+      /\/_tuwunel\/oidc\/|\/auth_metadata$|\/account\/whoami$/.test(request.url),
+    ).length;
+  const requests = signInRequests();
   await page.reload();
   await expect(page.getByTestId('matrix-chat-user-id')).toHaveText('@alice:matrix.example.org');
-  // Nothing had to be asked of the homeserver again.
-  expect(homeserver.requests).toHaveLength(requests);
+  await expect(page.getByTestId('matrix-chat-connection')).toHaveAttribute('data-state', 'ready');
+  // Nothing of the sign-in had to be asked of the homeserver again.
+  expect(signInRequests()).toBe(requests);
 });
 
 test('signs out: revokes the session at the homeserver', async ({page, homeserver}) => {

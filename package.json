@@ -6,7 +6,7 @@
   "private": true,
   "scripts": {
     "dev": "vite build --watch --mode development",
-    "build": "vite build",
+    "build": "vite build && node scripts/check-build.mjs",
     "check:types": "vue-tsc --noEmit",
     "test": "vitest run",
     "check": "pnpm run build && pnpm run check:types && pnpm run test",
@@ -19,6 +19,7 @@
     "chat"
   ],
   "dependencies": {
+    "matrix-js-sdk": "45.3.0",
     "vue": "3.5.47"
   },
   "devDependencies": {

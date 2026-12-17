@@ -5,8 +5,15 @@ import {createHash} from 'node:crypto';
  * sign-in of the app uses it: auth metadata, client registration,
  * authorization (redirects at once with a code, there is no login page),
  * token (code and refresh, rotating), revocation and whoami. The rules follow
- * the source of Tuwunel (src/api/oidc/). Unit tests use it as `fetch`, the
- * harness answers the requests of the browser with it.
+ * the source of Tuwunel (src/api/oidc/).
+ *
+ * For the chat it also answers the part of the client-server API that
+ * matrix-js-sdk uses: `/sync` (as long poll), history, sending, read markers,
+ * joining and leaving, authenticated media. Tests fill it with `addRoom`,
+ * `addEvent` and `addInvite`.
+ *
+ * Unit tests use it as `fetch`, the harness answers the requests of the
+ * browser with it.
  */
 
 export type MockRequest = {
@@ -34,6 +41,61 @@ export type MockHomeserverOptions = {
    * page has no certificate, so its mock accepts `http` on the own machine.
    */
   allowLoopbackHttp?: boolean;
+  /** Longest time in milliseconds a `/sync` without news is held; 30 seconds by default. */
+  syncHoldMs?: number;
+};
+
+/** A room event as the homeserver sends it. */
+export type MockEvent = {
+  type: string;
+  event_id: string;
+  sender: string;
+  origin_server_ts: number;
+  content: Record<string, unknown>;
+  state_key?: string;
+  unsigned?: Record<string, unknown>;
+  redacts?: string;
+};
+
+/** What a test gives of an event; the mock fills in the rest. */
+export type MockEventInput = {
+  type?: string;
+  sender?: string;
+  content?: Record<string, unknown>;
+  state_key?: string;
+  origin_server_ts?: number;
+  redacts?: string;
+  /** Short for an `m.room.message` with `m.text` and this body. */
+  body?: string;
+};
+
+export type MockRoomInput = {
+  id: string;
+  name?: string;
+  /** A space (`m.room.create` with the type `m.space`). */
+  space?: boolean;
+  /** Other members: Matrix id and display name. */
+  members?: Record<string, string>;
+  /** Events after the creation of the room, oldest first. */
+  events?: MockEventInput[];
+  /** Unread notifications the server counts for the user. */
+  unread?: number;
+};
+
+type MockRoom = {
+  id: string;
+  membership: 'join' | 'invite' | 'leave';
+  /** All events, oldest first; the position is the pagination token. */
+  events: MockEvent[];
+  /** Position in `events` from which each event entered the stream, same order. */
+  streamPositions: number[];
+  /** Stripped state of an invitation. */
+  inviteState: Array<Pick<MockEvent, 'type' | 'sender' | 'content' | 'state_key'>>;
+  unread: number;
+  /** Stream position of the last change of membership, counter or receipts. */
+  changedAt: number;
+  /** Event the user has read up to, with the stream position of the receipt. */
+  readUpTo?: {eventId: string; at: number};
 };
 
 type Device = {userId: string; deviceId: string; accessToken: string; refreshToken: string};
@@ -46,7 +108,7 @@ type Code = {
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
   'Access-Control-Allow-Headers': 'Authorization, Content-Type',
 };
 
@@ -72,7 +134,22 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   const requests: MockRequest[] = [];
   /** Answers queued by tests for the next request to a path (`/token`, …). */
   const failures = new Map<string, MockResponse>();
+  /** The same for the next request whose path matches a pattern. */
+  const patternFailures: Array<{pattern: RegExp; response: MockResponse}> = [];
   let counter = 0;
+  /** As `fetch`, every request fails as if there were no network. */
+  let unreachable = false;
+
+  const rooms = new Map<string, MockRoom>();
+  /** Position in the event stream; the `next_batch` of `/sync`. */
+  let stream = 0;
+  /** Requests to `/sync` that wait for something new. */
+  const waiting = new Set<() => void>();
+  let eventCounter = 0;
+  let clock = 1_750_000_000_000;
+  const filters: Array<Record<string, unknown>> = [];
+  /** Media by `server/id`. */
+  const media = new Map<string, {type: string; body: string}>();
 
   const json = (status: number, body: unknown): MockResponse => ({
     status,
@@ -271,17 +348,377 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     return {status: 200, headers: {...cors, 'Cache-Control': 'no-store'}, body: ''};
   }
 
-  function whoami(request: MockRequest): MockResponse {
+  /** The device whose access token the request carries. */
+  function deviceOf(request: MockRequest): Device | undefined {
     const headers = request.headers ?? {};
     const name = Object.keys(headers).find((key) => key.toLowerCase() === 'authorization');
     const presented = name ? headers[name].replace(/^Bearer /, '') : '';
-    const device = devices.find((candidate) => candidate.accessToken === presented);
+    return devices.find((candidate) => candidate.accessToken === presented);
+  }
+
+  function whoami(request: MockRequest): MockResponse {
+    const device = deviceOf(request);
     if (!device) return json(401, {errcode: 'M_UNKNOWN_TOKEN', error: 'Unknown access token'});
     return json(200, {user_id: device.userId, device_id: device.deviceId, is_guest: false});
   }
 
-  function handle(request: MockRequest): MockResponse {
-    requests.push(request);
+  // --- Client-server API for the chat -------------------------------------
+
+  const matrixError = (status: number, errcode: string, error: string) =>
+    json(status, {errcode, error});
+
+  function changed(): void {
+    for (const wake of [...waiting]) wake();
+  }
+
+  function append(room: MockRoom, input: MockEventInput, transactionId?: string): MockEvent {
+    const event: MockEvent = {
+      type: input.type ?? 'm.room.message',
+      event_id: `$event${++eventCounter}`,
+      sender: input.sender ?? userId,
+      // A minute apart, so that the order of rooms is the order of adding.
+      origin_server_ts: input.origin_server_ts ?? (clock += 60_000),
+      content: input.content ?? {msgtype: 'm.text', body: input.body ?? ''},
+    };
+    if (input.state_key !== undefined) event.state_key = input.state_key;
+    if (input.redacts !== undefined) event.redacts = input.redacts;
+    if (transactionId !== undefined) event.unsigned = {transaction_id: transactionId};
+    if (event.state_key !== undefined) {
+      const previous = room.events.findLast(
+        (candidate) => candidate.type === event.type && candidate.state_key === event.state_key,
+      );
+      if (previous) event.unsigned = {...event.unsigned, prev_content: previous.content};
+    }
+    room.events.push(event);
+    room.streamPositions.push(++stream);
+    return event;
+  }
+
+  /** Adds a room the user has joined. */
+  function addRoom(input: MockRoomInput): MockRoom {
+    const room: MockRoom = {
+      id: input.id,
+      membership: 'join',
+      events: [],
+      streamPositions: [],
+      inviteState: [],
+      unread: input.unread ?? 0,
+      changedAt: 0,
+    };
+    rooms.set(room.id, room);
+    const creator = Object.keys(input.members ?? {})[0] ?? userId;
+    append(room, {
+      type: 'm.room.create',
+      sender: creator,
+      state_key: '',
+      content: {room_version: '11', ...(input.space ? {type: 'm.space'} : {})},
+    });
+    const members = {[userId]: userId.slice(1).split(':')[0], ...input.members};
+    for (const [member, displayname] of Object.entries(members)) {
+      append(room, {
+        type: 'm.room.member',
+        sender: member,
+        state_key: member,
+        content: {membership: 'join', displayname},
+      });
+    }
+    if (input.name !== undefined) {
+      append(room, {
+        type: 'm.room.name',
+        sender: creator,
+        state_key: '',
+        content: {name: input.name},
+      });
+    }
+    for (const event of input.events ?? []) append(room, event);
+    room.changedAt = stream;
+    changed();
+    return room;
+  }
+
+  /** Invites the user to a room. */
+  function addInvite(input: {
+    id: string;
+    name?: string;
+    inviter: string;
+    inviterName?: string;
+    space?: boolean;
+  }): void {
+    const inviteState: MockRoom['inviteState'] = [
+      {
+        type: 'm.room.create',
+        sender: input.inviter,
+        state_key: '',
+        content: {room_version: '11', ...(input.space ? {type: 'm.space'} : {})},
+      },
+      {
+        type: 'm.room.member',
+        sender: input.inviter,
+        state_key: input.inviter,
+        content: {membership: 'join', displayname: input.inviterName ?? input.inviter},
+      },
+      {
+        type: 'm.room.member',
+        sender: input.inviter,
+        state_key: userId,
+        content: {membership: 'invite'},
+      },
+    ];
+    if (input.name !== undefined) {
+      inviteState.push({
+        type: 'm.room.name',
+        sender: input.inviter,
+        state_key: '',
+        content: {name: input.name},
+      });
+    }
+    rooms.set(input.id, {
+      id: input.id,
+      membership: 'invite',
+      events: [],
+      streamPositions: [],
+      inviteState,
+      unread: 0,
+      changedAt: ++stream,
+    });
+    changed();
+  }
+
+  /**
+   * Adds an event to a room, as if somebody had sent it. A message of another
+   * user counts as unread.
+   */
+  function addEvent(roomId: string, input: MockEventInput): MockEvent {
+    const room = rooms.get(roomId);
+    if (!room) throw new Error(`the mock has no room ${roomId}`);
+    const event = append(room, input);
+    if (event.sender !== userId && event.state_key === undefined) {
+      room.unread += 1;
+      room.changedAt = stream;
+    }
+    changed();
+    return event;
+  }
+
+  const isState = (event: MockEvent) => event.state_key !== undefined;
+
+  /** Timeline limit of the filter a `/sync` names, 10 like a homeserver without one. */
+  function timelineLimit(filter: string | null): number {
+    let definition: Record<string, unknown> | undefined;
+    if (filter?.startsWith('{')) definition = JSON.parse(filter) as Record<string, unknown>;
+    else if (filter) definition = filters[Number(filter)];
+    const room = definition?.room as {timeline?: {limit?: unknown}} | undefined;
+    const limit = room?.timeline?.limit;
+    return typeof limit === 'number' ? limit : 10;
+  }
+
+  function syncResponse(params: URLSearchParams): MockResponse {
+    const since = params.has('since') ? Number(params.get('since')) : null;
+    const limit = timelineLimit(params.get('filter'));
+    const join: Record<string, unknown> = {};
+    const invite: Record<string, unknown> = {};
+    const leave: Record<string, unknown> = {};
+
+    for (const room of rooms.values()) {
+      const firstNew = since === null ? 0 : room.streamPositions.findIndex((at) => at > since);
+      const hasNew = firstNew !== -1 && room.events.length > 0;
+      if (since !== null && !hasNew && room.changedAt <= since) continue;
+
+      if (room.membership === 'invite') {
+        invite[room.id] = {invite_state: {events: room.inviteState}};
+        continue;
+      }
+      if (room.membership === 'leave') {
+        // Carries the member event that says so; clients take the membership from it.
+        if (since !== null) {
+          leave[room.id] = {
+            timeline: {events: hasNew ? room.events.slice(firstNew) : []},
+            state: {events: []},
+          };
+        }
+        continue;
+      }
+
+      const from = hasNew ? Math.max(firstNew, room.events.length - limit) : room.events.length;
+      const limited = hasNew && from > firstNew;
+      const timeline: Record<string, unknown> = {
+        events: room.events.slice(from),
+        limited,
+        // Like real homeservers: always a token, also at the start of the room.
+        prev_batch: `t${from}`,
+      };
+      // On a first or limited answer: the state before the timeline.
+      const stateEvents = new Map<string, MockEvent>();
+      if (since === null || limited) {
+        for (const event of room.events.slice(0, from)) {
+          if (isState(event)) stateEvents.set(`${event.type}|${event.state_key}`, event);
+        }
+      }
+      const ephemeral: unknown[] = [];
+      if (room.readUpTo && (since === null || room.readUpTo.at > since)) {
+        ephemeral.push({
+          type: 'm.receipt',
+          content: {[room.readUpTo.eventId]: {'m.read': {[userId]: {ts: clock}}}},
+        });
+      }
+      join[room.id] = {
+        timeline,
+        state: {events: [...stateEvents.values()]},
+        ephemeral: {events: ephemeral},
+        account_data: {events: []},
+        unread_notifications: {notification_count: room.unread, highlight_count: 0},
+        summary: {},
+      };
+    }
+
+    return json(200, {
+      next_batch: String(stream),
+      rooms: {join, invite, leave},
+      account_data: {events: []},
+      presence: {events: []},
+      to_device: {events: []},
+    });
+  }
+
+  function messages(room: MockRoom, params: URLSearchParams): MockResponse {
+    if (params.get('dir') !== 'b') return matrixError(400, 'M_INVALID_PARAM', 'Only dir=b');
+    const from = Number((params.get('from') ?? '').replace(/^t/, ''));
+    const limit = Number(params.get('limit') ?? 10);
+    if (!Number.isInteger(from) || from < 0 || from > room.events.length) {
+      return matrixError(400, 'M_INVALID_PARAM', 'Invalid from token');
+    }
+    const start = Math.max(0, from - limit);
+    const chunk = room.events.slice(start, from).reverse();
+    return json(200, {
+      start: `t${from}`,
+      chunk,
+      // No `end`: the start of the room is reached.
+      ...(start > 0 ? {end: `t${start}`} : {}),
+    });
+  }
+
+  function markRead(room: MockRoom, eventId: string | undefined): void {
+    if (eventId) room.readUpTo = {eventId, at: ++stream};
+    else stream += 1;
+    room.unread = 0;
+    room.changedAt = stream;
+    changed();
+  }
+
+  function parseBody(request: MockRequest): Record<string, unknown> {
+    try {
+      const body: unknown = JSON.parse(request.body ?? '{}');
+      return typeof body === 'object' && body !== null ? (body as Record<string, unknown>) : {};
+    } catch {
+      return {};
+    }
+  }
+
+  /** The requests of the chat; null if the path is none of them. */
+  function clientApi(request: MockRequest, path: string, url: URL): MockResponse | null {
+    const {method} = request;
+    if (method === 'GET' && path === '/_matrix/client/versions') {
+      return json(200, {
+        versions: [
+          'v1.1',
+          'v1.2',
+          'v1.3',
+          'v1.4',
+          'v1.5',
+          'v1.6',
+          'v1.7',
+          'v1.8',
+          'v1.9',
+          'v1.10',
+          'v1.11',
+        ],
+        unstable_features: {},
+      });
+    }
+    const authenticated =
+      path.startsWith('/_matrix/client/v3/') || path.startsWith('/_matrix/client/v1/media/');
+    if (!authenticated || path === '/_matrix/client/v3/account/whoami') return null;
+    if (!deviceOf(request)) return matrixError(401, 'M_UNKNOWN_TOKEN', 'Unknown access token');
+
+    const rest = path.startsWith('/_matrix/client/v3/')
+      ? path.slice('/_matrix/client/v3'.length)
+      : path.slice('/_matrix/client/v1'.length);
+    const segments = rest.split('/').slice(1).map(decodeURIComponent);
+
+    if (method === 'GET' && rest === '/sync') return syncResponse(url.searchParams);
+    if (method === 'GET' && rest === '/pushrules/') {
+      return json(200, {global: {override: [], content: [], room: [], sender: [], underride: []}});
+    }
+    if (method === 'GET' && rest === '/capabilities') return json(200, {capabilities: {}});
+    if (method === 'POST' && segments[0] === 'user' && segments[2] === 'filter') {
+      filters.push(parseBody(request));
+      return json(200, {filter_id: String(filters.length - 1)});
+    }
+    if (method === 'GET' && segments[0] === 'media') {
+      const content = media.get(`${segments[2]}/${segments[3]}`);
+      if (!content) return matrixError(404, 'M_NOT_FOUND', 'No such medium');
+      return {status: 200, headers: {...cors, 'Content-Type': content.type}, body: content.body};
+    }
+    if (method === 'POST' && segments[0] === 'join') {
+      const room = rooms.get(segments[1]);
+      if (room?.membership !== 'invite') return matrixError(403, 'M_FORBIDDEN', 'Not invited');
+      const state = room.inviteState.filter((event) => event.state_key !== userId);
+      room.membership = 'join';
+      for (const event of state) append(room, event);
+      append(room, {
+        type: 'm.room.member',
+        state_key: userId,
+        content: {membership: 'join', displayname: userId.slice(1).split(':')[0]},
+      });
+      room.changedAt = stream;
+      changed();
+      return json(200, {room_id: room.id});
+    }
+    if (segments[0] !== 'rooms') return null;
+
+    const room = rooms.get(segments[1]);
+    const action = segments[2];
+    if (!room) return matrixError(404, 'M_NOT_FOUND', 'Unknown room');
+    if (method === 'POST' && action === 'leave') {
+      if (room.membership === 'join') {
+        append(room, {type: 'm.room.member', state_key: userId, content: {membership: 'leave'}});
+      }
+      room.membership = 'leave';
+      room.changedAt = ++stream;
+      changed();
+      return json(200, {});
+    }
+    if (method === 'POST' && action === 'forget') {
+      rooms.delete(room.id);
+      return json(200, {});
+    }
+    if (room.membership !== 'join') return matrixError(403, 'M_FORBIDDEN', 'Not in the room');
+    if (method === 'GET' && action === 'messages') return messages(room, url.searchParams);
+    if (method === 'GET' && action === 'members') {
+      return json(200, {chunk: room.events.filter((event) => event.type === 'm.room.member')});
+    }
+    if (method === 'PUT' && action === 'send') {
+      // Like Tuwunel: encryption is switched off at the server.
+      if (segments[3] === 'm.room.encrypted') {
+        return matrixError(403, 'M_FORBIDDEN', 'Encryption is disabled on this homeserver.');
+      }
+      const event = append(room, {type: segments[3], content: parseBody(request)}, segments[4]);
+      changed();
+      return json(200, {event_id: event.event_id});
+    }
+    if (method === 'POST' && action === 'read_markers') {
+      const body = parseBody(request);
+      markRead(room, typeof body['m.read'] === 'string' ? body['m.read'] : undefined);
+      return json(200, {});
+    }
+    if (method === 'POST' && action === 'receipt') {
+      markRead(room, segments[4]);
+      return json(200, {});
+    }
+    return null;
+  }
+
+  function answer(request: MockRequest): MockResponse {
     const url = new URL(request.url);
     if (!request.url.startsWith(`${baseUrl}/`)) {
       return json(404, {errcode: 'M_NOT_FOUND', error: 'Not the mocked homeserver'});
@@ -295,6 +732,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       failures.delete(failure);
       return response;
     }
+    const patternFailure = patternFailures.findIndex(({pattern}) => pattern.test(path));
+    if (patternFailure !== -1) return patternFailures.splice(patternFailure, 1)[0].response;
 
     if (request.method === 'GET' && path === '/_matrix/client/v1/auth_metadata') {
       return json(200, {
@@ -322,17 +761,66 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     if (request.method === 'GET' && path === '/_matrix/client/v3/account/whoami') {
       return whoami(request);
     }
-    return json(404, {errcode: 'M_UNRECOGNIZED', error: 'Unrecognized request'});
+    return (
+      clientApi(request, path, url) ??
+      json(404, {errcode: 'M_UNRECOGNIZED', error: 'Unrecognized request'})
+    );
+  }
+
+  /** Answers a request at once. */
+  function handle(request: MockRequest): MockResponse {
+    requests.push(request);
+    return answer(request);
+  }
+
+  /**
+   * Like `handle`, but a `/sync` that has nothing new waits (long poll): until
+   * something happens, until the time the request allows (`timeout`, at most
+   * `syncHoldMs`) has passed, or until `signal` aborts.
+   */
+  async function respond(request: MockRequest, signal?: AbortSignal | null): Promise<MockResponse> {
+    requests.push(request);
+    const url = new URL(request.url);
+    const isSync = request.method === 'GET' && url.pathname.endsWith('/_matrix/client/v3/sync');
+    const since = url.searchParams.get('since');
+    const timeout = Math.min(
+      Number(url.searchParams.get('timeout') ?? 0),
+      options.syncHoldMs ?? 30_000,
+    );
+    if (isSync && since !== null && Number(since) >= stream && timeout > 0 && !unreachable) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, timeout);
+        function done() {
+          clearTimeout(timer);
+          waiting.delete(done);
+          signal?.removeEventListener('abort', done);
+          resolve();
+        }
+        waiting.add(done);
+        signal?.addEventListener('abort', done);
+      });
+    }
+    return answer(request);
   }
 
   /** The mock as `fetch`. */
-  async function fetchMock(input: string, init?: RequestInit): Promise<Response> {
-    const response = handle({
-      method: init?.method ?? 'GET',
-      url: input,
-      headers: (init?.headers ?? {}) as Record<string, string>,
-      body: typeof init?.body === 'string' ? init.body : null,
-    });
+  async function fetchMock(input: string | URL, init?: RequestInit): Promise<Response> {
+    const failed = () => new TypeError('fetch failed');
+    const aborted = () => new DOMException('The request was aborted', 'AbortError');
+    // Like `fetch`: an aborted request is not sent at all.
+    if (init?.signal?.aborted) throw aborted();
+    if (unreachable) throw failed();
+    const response = await respond(
+      {
+        method: init?.method ?? 'GET',
+        url: String(input),
+        headers: (init?.headers ?? {}) as Record<string, string>,
+        body: typeof init?.body === 'string' ? init.body : null,
+      },
+      init?.signal,
+    );
+    if (init?.signal?.aborted) throw aborted();
+    if (unreachable) throw failed();
     return new Response(response.status === 204 ? null : response.body, {
       status: response.status,
       headers: response.headers,
@@ -343,7 +831,30 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     baseUrl,
     userId,
     handle,
+    respond,
     fetch: fetchMock,
+    addRoom,
+    addInvite,
+    addEvent,
+    /** Rooms by id, to look at what the server holds. */
+    rooms,
+    /** Stores a medium for `mxc://<server>/<id>`. */
+    addMedia(server: string, id: string, type: string, body: string) {
+      media.set(`${server}/${id}`, {type, body});
+    },
+    /** Sets the unread counter of a room, as the server would report it. */
+    setUnread(roomId: string, count: number) {
+      const room = rooms.get(roomId);
+      if (!room) throw new Error(`the mock has no room ${roomId}`);
+      room.unread = count;
+      room.changedAt = ++stream;
+      changed();
+    },
+    /** Used as `fetch`: lets every request fail as if there were no network, or ends that. */
+    setUnreachable(value: boolean) {
+      unreachable = value;
+      changed();
+    },
     authorize,
     requests,
     /** Devices (sessions) the server knows. */
@@ -352,6 +863,10 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     /** Makes the next request whose path ends with `pathSuffix` fail with this answer. */
     failNext(pathSuffix: string, status: number, body: unknown = {error: 'server_error'}) {
       failures.set(pathSuffix, json(status, body));
+    },
+    /** Makes the next request whose path matches `pattern` fail with this answer. */
+    failNextMatching(pattern: RegExp, status: number, body: unknown = {error: 'server_error'}) {
+      patternFailures.push({pattern, response: json(status, body)});
     },
     /** Forgets all registered clients, as if the server had lost them. */
     forgetClients() {

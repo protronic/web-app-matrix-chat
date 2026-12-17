@@ -43,16 +43,22 @@ export const test = base.extend<HarnessFixtures>({
   ],
   // After `externalRequests`: the route added last is asked first.
   homeserver: async ({context, externalRequests: _externalRequests}, use) => {
-    const homeserver = createMockHomeserver({baseUrl: homeserverUrl, allowLoopbackHttp: true});
-    await context.route(`${homeserverUrl}/**`, (route) => {
+    const homeserver = createMockHomeserver({
+      baseUrl: homeserverUrl,
+      allowLoopbackHttp: true,
+      // A `/sync` without news is held (long poll), but not longer than a test waits.
+      syncHoldMs: 2000,
+    });
+    await context.route(`${homeserverUrl}/**`, async (route) => {
       const request = route.request();
-      const response = homeserver.handle({
+      const response = await homeserver.respond({
         method: request.method(),
         url: request.url(),
         headers: request.headers(),
         body: request.postData(),
       });
-      return route.fulfill(response);
+      // The page may be gone by now (a held `/sync` at the end of a test).
+      await route.fulfill(response).catch(() => {});
     });
     await use(homeserver);
   },

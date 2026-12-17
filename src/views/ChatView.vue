@@ -12,6 +12,8 @@ import {
   sessionStorageKey,
 } from '../auth/session';
 import type {ChatConfigResult} from '../config';
+import {type ChatClient, startChatClient} from '../matrix/client';
+import {type ChatState, emptyChatState} from '../matrix/types';
 
 const props = defineProps<{
   /** Checked configuration of the app. */
@@ -60,6 +62,44 @@ const failureText = computed(() => {
       return $gettext('The sign-in failed. Please try again.');
   }
 });
+
+/** The Matrix client of the session; it runs only while this view shows a session. */
+let chatClient: ChatClient | null = null;
+const chat = shallowRef<ChatState>(emptyChatState);
+
+function stopChat() {
+  chatClient?.stop();
+  chatClient = null;
+  chat.value = emptyChatState;
+}
+
+/** Starts the client for this session; an earlier one is stopped and its data dropped. */
+function startChat(current: ChatSession) {
+  stopChat();
+  const client = startChatClient({
+    homeserverUrl: current.homeserverUrl,
+    userId: current.userId,
+    deviceId: current.deviceId,
+    accessToken: tokenSource.accessToken,
+    fetch: deps.fetch,
+    onSignedOut() {
+      if (chatClient !== client) return;
+      session.value = null;
+      failure.value = 'signed-out';
+    },
+  });
+  chatClient = client;
+  chat.value = client.state.getSnapshot();
+  client.state.subscribe((state) => {
+    if (chatClient === client) chat.value = state;
+  });
+}
+
+// Same account and device: a renewed token is no reason to start again.
+watch(
+  () => (session.value ? `${session.value.userId}|${session.value.deviceId}` : null),
+  () => (session.value ? startChat(session.value) : stopChat()),
+);
 
 /** Takes over the stored session if it belongs to this user and homeserver, and renews it if needed. */
 async function loadSession() {
@@ -120,7 +160,10 @@ function onStorage(event: StorageEvent) {
 
 watch([() => props.userId, homeserverUrl], () => void loadSession(), {immediate: true});
 onMounted(() => window.addEventListener('storage', onStorage));
-onBeforeUnmount(() => window.removeEventListener('storage', onStorage));
+onBeforeUnmount(() => {
+  window.removeEventListener('storage', onStorage);
+  stopChat();
+});
 </script>
 
 <template>
@@ -152,6 +195,21 @@ onBeforeUnmount(() => window.removeEventListener('storage', onStorage));
       <p>
         {{ $gettext('Signed in as') }}
         <strong data-testid="matrix-chat-user-id">{{ session.userId }}</strong>
+      </p>
+      <!-- Placeholder until the interface with room list and history follows (1.5). -->
+      <p data-testid="matrix-chat-connection" :data-state="chat.connection" role="status">
+        <template v-if="chat.connection === 'ready'">
+          {{
+            $gettext('Rooms: %{rooms}, invitations: %{invites}', {
+              rooms: String(chat.rooms.length),
+              invites: String(chat.invites.length),
+            })
+          }}
+        </template>
+        <template v-else-if="chat.connection === 'unreachable'">
+          {{ $gettext('The Matrix homeserver cannot be reached. The chat keeps trying.') }}
+        </template>
+        <template v-else>{{ $gettext('Loading the chat …') }}</template>
       </p>
       <button
         type="button"

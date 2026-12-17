@@ -12,6 +12,11 @@ export default defineConfig({
   // The static files of the app, among them the return page of the sign-in.
   publicDir: fileURLToPath(new URL('public', import.meta.url)),
   plugins: [vue()],
+  // Known from the start: finding the SDK only at its dynamic import would make
+  // the dev server reload the page in the middle of a test.
+  optimizeDeps: {
+    include: ['matrix-js-sdk/lib/matrix.js', 'matrix-js-sdk/lib/logger.js'],
+  },
   server: {
     host: '127.0.0.1',
     port: harnessPort,

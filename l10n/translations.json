@@ -15,6 +15,9 @@
     "The sign-in was refused.": "Die Anmeldung wurde abgelehnt.",
     "The Matrix homeserver cannot be reached. Please try again later.": "Der Matrix-Homeserver ist nicht erreichbar. Bitte später erneut versuchen.",
     "The chat session has expired. Please sign in again.": "Die Chat-Sitzung ist abgelaufen. Bitte erneut anmelden.",
-    "The sign-in failed. Please try again.": "Die Anmeldung ist fehlgeschlagen. Bitte erneut versuchen."
+    "The sign-in failed. Please try again.": "Die Anmeldung ist fehlgeschlagen. Bitte erneut versuchen.",
+    "Rooms: %{rooms}, invitations: %{invites}": "Räume: %{rooms}, Einladungen: %{invites}",
+    "The Matrix homeserver cannot be reached. The chat keeps trying.": "Der Matrix-Homeserver ist nicht erreichbar. Der Chat versucht es weiter.",
+    "Loading the chat …": "Der Chat wird geladen …"
   }
 }

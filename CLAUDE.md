@@ -36,7 +36,9 @@ ein eigener Dienst und gehört nicht hierher.
 - Abhängigkeiten: `pnpm install` (Lockfile `pnpm-lock.yaml` mitpflegen; im CI
   `pnpm install --frozen-lockfile`)
 - Build (nach `dist/web`), Typprüfung und Unit-Tests: `pnpm run check`
-  (einzeln: `pnpm run build`, `pnpm run check:types`, `pnpm run test`)
+  (einzeln: `pnpm run build`, `pnpm run check:types`, `pnpm run test`). Der Build prüft sich mit
+  `scripts/check-build.mjs` selbst: kein WASM, kein Krypto-Code, matrix-js-sdk nur im eigenen,
+  dynamisch geladenen Chunk `sdk-*.mjs`.
 - Browser-Test im Harness: `pnpm run test:harness` (Playwright, Chromium aus `HARNESS_CHROMIUM`,
   kein `playwright install`). Der Test startet die Harness-Seite selbst (`pnpm run harness`,
   Port 5325); Ergebnisse von Fehlläufen liegen in `tests/harness/results/`.
@@ -48,11 +50,19 @@ ein eigener Dienst und gehört nicht hierher.
 - `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
   `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
   Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
+- `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`) und
+  hält den Zustand aktuell, `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
+  der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab, `media.ts`
+  lädt Medien mit Token als `blob:`. Nur `sdk.ts` importiert das SDK und wird per `import()` geladen;
+  außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token: `authFetch.ts`
+  setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt im Build die
+  Verschlüsselung des SDK (`vite.config.ts`).
 - `public/`: statische Dateien, landen unverändert in `dist/web`. `signin-callback.html` ist die
   Redirect-URI der Anmeldung (`https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html`);
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
-- `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel) für Unit-Tests
-  (als `fetch`) und Harness (Fixture `homeserver`).
+- `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel, `/sync` und die
+  Endpunkte des Chats) für Unit-Tests (als `fetch`) und Harness (Fixture `homeserver`); Räume,
+  Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`.
 - `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`:
