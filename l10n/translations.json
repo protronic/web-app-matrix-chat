@@ -119,6 +119,20 @@
     "No access to this chat": "Kein Zugang zu diesem Chat",
     "Another member of the space must open this tab so that you are invited.": "Ein anderes Mitglied des Space muss diesen Tab öffnen, damit du eingeladen wirst.",
     "The space members could not be read. The chat is unchanged; you can still use it.": "Die Mitglieder des Space konnten nicht gelesen werden. Der Chat bleibt unverändert; du kannst ihn weiter benutzen.",
-    "Some chat changes could not be applied. The chat is still available.": "Einige Änderungen am Chat konnten nicht übernommen werden. Der Chat ist weiter verfügbar."
+    "Some chat changes could not be applied. The chat is still available.": "Einige Änderungen am Chat konnten nicht übernommen werden. Der Chat ist weiter verfügbar.",
+    "%{count} items": "%{count} Elemente",
+    "%{sent} of %{total} were shared.": "%{sent} von %{total} wurden geteilt.",
+    "Cancel": "Abbrechen",
+    "Choose a room": "Raum auswählen",
+    "Filter": "Filter",
+    "Message (optional)": "Nachricht (optional)",
+    "No rooms match the filter.": "Keine Räume entsprechen dem Filter.",
+    "Open chat": "Chat öffnen",
+    "Room of this space": "Raum dieses Space",
+    "Share": "Teilen",
+    "Share in chat": "Im Chat teilen",
+    "Shared in chat: %{room}": "Im Chat geteilt: %{room}",
+    "The file could not be shared.": "Die Datei konnte nicht geteilt werden.",
+    "You are not in a room yet. Open the chat to join or start a conversation.": "Du bist noch in keinem Raum. Öffne den Chat, um einem Raum beizutreten oder eine Unterhaltung zu beginnen."
   }
 }

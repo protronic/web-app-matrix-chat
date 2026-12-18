@@ -60,6 +60,9 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
   an `global.files.sidebar` in `src/index.ts`). `src/ui/spacePanel.ts` entscheidet, für welche
   Auswahl er erscheint; `src/composables/useChatSession.ts` teilt Sitzung und Anmeldung zwischen
   Ansicht und Tab.
+- `src/components/ShareToChat.vue`: Inhalt des Dialogs „Im Chat teilen“, vom Host per
+  `dispatchModal` geöffnet und lazy geladen. Die Erweiterung `action` in `src/index.ts` registriert
+  ihn an `global.files.context-actions` und `global.files.batch-actions`.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
   `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
   `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter).
@@ -74,9 +77,10 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
 - `src/files/`: Reine Logik der Dateireferenzen ohne Vue und ohne SDK: `reference.ts` (Feld
   `eu.opencloud.file`, Body, Lesen mit Validierung), `permalink.ts` (permanenten Link
   `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource), `resourceId.ts`
-  (gemeinsame Id-/Namensprüfung), `cards.ts` (Text und Dateikarten einer Nachricht) und
-  `lookup.ts` (Ressourcen über Graph nachschlagen, mit Zwischenspeicher). Geöffnete Adressen
-  werden stets aus der eigenen Basisadresse und der geprüften Id neu aufgebaut, niemals aus einer
+  (gemeinsame Id-/Namensprüfung), `cards.ts` (Text und Dateikarten einer Nachricht),
+  `lookup.ts` (Ressourcen über Graph nachschlagen, mit Zwischenspeicher) und `share.ts`
+  (Sichtbarkeit der Aktion, Vorauswahl, Sendeablauf mit Teilerfolg). Geöffnete Adressen werden
+  stets aus der eigenen Basisadresse und der geprüften Id neu aufgebaut, niemals aus einer
   Nachricht übernommen.
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
   hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
@@ -111,7 +115,8 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
   in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in der Konsole). Die Fixture
   `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung, `files` die DriveItem-Aufrufe
   der Dateikarten; `runtime.ts` stellt deren zwischengespeicherten Lookup für Ansicht und Tab
-  bereit. Die Seite kann auch den Tab zeigen; Optionen für den Tab siehe `runtime.ts`.
+  bereit. Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat teilen“ zeigen;
+  Optionen für den Tab siehe `runtime.ts`, der Dialog wird in `tests/harness/share.spec.ts` geprüft.
 
 ## Einsatz
 Gebaut und ausgerollt wird in protronic/opencloud-compose (`web-app-submodules/build-web-extensions.sh`,

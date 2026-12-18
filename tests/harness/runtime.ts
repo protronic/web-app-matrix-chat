@@ -3,8 +3,14 @@ import {type App, type Component, createApp} from 'vue';
 import {createRouter, createWebHashHistory, RouterView} from 'vue-router';
 import {createGettext} from 'vue3-gettext';
 import translations from '../../l10n/translations.json';
+import type {ShareResult} from '../../src/components/ShareToChat.vue';
 import {parseChatConfig} from '../../src/config';
 import {cachedResourceLookup, graphResourceLookup} from '../../src/files/lookup';
+import {
+  FILE_REFERENCE_FIELD,
+  readFileReference,
+  type FileReference,
+} from '../../src/files/reference';
 import {graphSpaceDirectory, type GraphGet} from '../../src/space/graphDirectory';
 import {graphUserSearch} from '../../src/ui/userSearch';
 import {themes} from './themes';
@@ -27,12 +33,39 @@ export type HarnessOptions = {
   searchMinLength?: number;
   /** Theme of OpenCloud (`?theme=dark`), the light one by default. */
   theme: keyof typeof themes;
-  /** Show the project-space sidebar panel instead of the full chat (`?panel=space`). */
-  panel: boolean;
-  /** Space passed to the panel (`?spaceId=…&spaceName=…`). */
+  /** Show the project-space panel or the file-share dialog instead of the full chat. */
+  panel: 'space' | 'share' | null;
+  /** Space passed to the panel or share dialog (`?spaceId=…&spaceName=…`). */
   spaceId: string;
   spaceName: string;
+  /** Drive type for the share dialog; `none` passes no space (`?spaceDriveType=…`). */
+  spaceDriveType: string;
+  /** Checked file references for the share dialog (`?refs=<JSON array>`). */
+  references: FileReference[];
 };
+
+const defaultReference: FileReference = {
+  id: 'storage$space!report',
+  name: 'Report.pdf',
+  kind: 'file',
+};
+
+/** Reads and validates the same reference shape which the dialog receives from its host. */
+function readShareReferences(raw: string | null): FileReference[] {
+  if (raw === null) return [{...defaultReference}];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const references: FileReference[] = [];
+    for (const candidate of parsed) {
+      const reference = readFileReference({[FILE_REFERENCE_FIELD]: candidate});
+      if (reference) references.push(reference);
+    }
+    return references;
+  } catch {
+    return [];
+  }
+}
 
 export function readHarnessOptions(search: string): HarnessOptions {
   const params = new URLSearchParams(search);
@@ -42,6 +75,7 @@ export function readHarnessOptions(search: string): HarnessOptions {
   }
   const rawMinLength = params.get('searchMinLength');
   const parsedMinLength = rawMinLength === null ? Number.NaN : Number(rawMinLength);
+  const panel = params.get('panel');
   return {
     language: params.get('lang') ?? 'en',
     applicationConfig,
@@ -49,9 +83,11 @@ export function readHarnessOptions(search: string): HarnessOptions {
     searchMinLength:
       Number.isInteger(parsedMinLength) && parsedMinLength > 0 ? parsedMinLength : undefined,
     theme: params.get('theme') === 'dark' ? 'dark' : 'light',
-    panel: params.get('panel') === 'space',
+    panel: panel === 'space' || panel === 'share' ? panel : null,
     spaceId: params.get('spaceId') ?? 'storage$ABC-123',
     spaceName: params.get('spaceName') ?? 'Project',
+    spaceDriveType: params.get('spaceDriveType') ?? 'project',
+    references: readShareReferences(params.get('refs')),
   };
 }
 
@@ -65,7 +101,12 @@ export function readHarnessOptions(search: string): HarnessOptions {
  * address. The route is in the fragment (`#/<room id>`), the options of the
  * harness stay in the query.
  */
-export function mountInRuntime(view: Component, options: HarnessOptions, target: string): App {
+export function mountInRuntime(
+  view: Component,
+  options: HarnessOptions,
+  target: string,
+  closeShare: (result?: ShareResult) => void = () => {},
+): App {
   const config = parseChatConfig(options.applicationConfig);
   const redirectUri = new URL('signin-callback.html', window.location.href.split(/[?#]/)[0]).href;
   // The same Graph search as OpenCloud, but against the harness origin. The
@@ -126,18 +167,32 @@ export function mountInRuntime(view: Component, options: HarnessOptions, target:
           config,
           redirectUri,
           openCloudUrl: window.location.origin,
-          lookupResource,
           userId: options.userId,
-          ...(options.panel
+          ...(options.panel === 'space'
             ? {
+                lookupResource,
                 space: {id: options.spaceId, name: options.spaceName},
                 directory: spaceDirectory,
               }
-            : {
-                roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
-                searchUsers,
-                searchMinLength: options.searchMinLength,
-              }),
+            : options.panel === 'share'
+              ? {
+                  references: options.references,
+                  space:
+                    options.spaceDriveType === 'none'
+                      ? null
+                      : {
+                          id: options.spaceId,
+                          name: options.spaceName,
+                          driveType: options.spaceDriveType,
+                        },
+                  close: closeShare,
+                }
+              : {
+                  lookupResource,
+                  roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
+                  searchUsers,
+                  searchMinLength: options.searchMinLength,
+                }),
         }),
       },
     ],

@@ -23,10 +23,26 @@
         border-right: 1px solid var(--oc-role-outline-variant);
         border-left: 1px solid var(--oc-role-outline-variant);
       }
+      #harness-share-closed {
+        position: fixed;
+        right: 1rem;
+        bottom: 1rem;
+        z-index: 10;
+        max-width: calc(100vw - 4rem);
+        padding: 0.5rem;
+        overflow-wrap: anywhere;
+        color: var(--oc-role-on-surface, inherit);
+        background-color: var(--oc-role-surface-container, transparent);
+        border: 1px solid var(--oc-role-outline-variant, currentColor);
+      }
+      #harness-share-closed[hidden] {
+        display: none;
+      }
     </style>
   </head>
   <body>
     <div id="host"></div>
+    <output id="harness-share-closed" data-testid="harness-share-closed" hidden></output>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

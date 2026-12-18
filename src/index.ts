@@ -1,12 +1,16 @@
 import {
+  type ActionExtension,
   type ApplicationInformation,
   type AppMenuItemExtension,
   type Extension,
+  type FileAction,
   type SidebarPanelExtension,
   defineWebApplication,
   useCapabilityStore,
   useClientService,
   useConfigStore,
+  useMessages,
+  useModals,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
 import {computed, defineAsyncComponent, markRaw, watch} from 'vue';
@@ -18,11 +22,21 @@ import {browserDeps} from './auth/browser';
 import {followOwner} from './auth/session';
 import {parseChatConfig} from './config';
 import {cachedResourceLookup, graphResourceLookup} from './files/lookup';
+import {
+  shareActionVisible,
+  shareReferences,
+  shareSpace,
+  type ShareResourceLike,
+} from './files/share';
 import {graphSpaceDirectory, type GraphGet} from './space/graphDirectory';
 import {graphUserSearch} from './ui/userSearch';
 import {panelSpace, type SpacePanelItem} from './ui/spacePanel';
 
 const SpaceChatPanel = defineAsyncComponent(() => import('./components/SpaceChatPanel.vue'));
+const ShareToChat = defineAsyncComponent(() => import('./components/ShareToChat.vue'));
+
+/** Result reported by the lazily loaded share dialog. */
+type ShareResult = {roomId: string; roomName: string; count: number};
 
 /**
  * Address of the static return page of the sign-in (`public/signin-callback.html`),
@@ -40,6 +54,8 @@ export default defineWebApplication({
     const clientService = useClientService();
     const capabilityStore = useCapabilityStore();
     const configStore = useConfigStore();
+    const {dispatchModal, removeModal} = useModals();
+    const {showMessage} = useMessages();
     const graphGet: GraphGet = async (path, options) => {
       const {data} = await clientService.httpAuthenticated.get<unknown>(
         new URL(path, configStore.serverUrl).href,
@@ -98,7 +114,7 @@ export default defineWebApplication({
       },
     ];
 
-    // Entries in the app menu and in the files sidebar of a project space.
+    // Entries in the app menu, files sidebar and file action menus.
     const extensions = computed<Extension[]>(() => {
       if (!userStore.user) return [];
       const menuItem: AppMenuItemExtension = {
@@ -130,7 +146,69 @@ export default defineWebApplication({
           isVisible: (context) => panelSpace(context) !== null,
         },
       } as SidebarPanelExtension<SpacePanelItem, SpacePanelItem, SpacePanelItem>;
-      return [menuItem, sidebarPanel];
+      const shareAction: FileAction = {
+        name: 'share-to-chat',
+        // Keep the action with the other sharing actions in the context menu.
+        category: 'secondary',
+        icon: appInfo.icon ?? 'message-3',
+        label: () => $gettext('Share in chat'),
+        isVisible: ({space, resources}) =>
+          shareActionVisible({
+            space,
+            // The share logic validates the untrusted host objects at runtime.
+            resources: (resources ?? []) as unknown as ShareResourceLike[],
+            hasUser: !!userStore.user,
+            configOk: config.ok,
+            embedded: configStore.options?.embed?.enabled === true,
+            baseUrl: configStore.serverUrl,
+          }),
+        handler: ({space, resources}) => {
+          const selectedResources = (resources ?? []) as unknown as ShareResourceLike[];
+          const references = shareReferences(configStore.serverUrl, selectedResources);
+          if (references.length === 0) return;
+
+          const modal = dispatchModal({
+            title: $gettext('Share in chat'),
+            hideActions: true,
+            customComponent: markRaw(ShareToChat),
+            customComponentAttrs: () => ({
+              references,
+              space: shareSpace(space),
+              config,
+              userId: userStore.user?.id,
+              redirectUri,
+              openCloudUrl: configStore.serverUrl,
+              close: (result?: ShareResult) => {
+                removeModal(modal.id);
+                if (!result) return;
+
+                showMessage({
+                  title: $gettext('Shared in chat: %{room}', {room: result.roomName}),
+                  actions: [
+                    {
+                      name: 'open-chat',
+                      icon: appInfo.icon ?? 'message-3',
+                      label: () => $gettext('Open chat'),
+                      isVisible: () => true,
+                      route: () => ({
+                        name: chatRouteName,
+                        params: {roomId: result.roomId},
+                      }),
+                    },
+                  ],
+                });
+              },
+            }),
+          });
+        },
+      };
+      const shareToChat: ActionExtension = {
+        id: `app.${appId}.shareToChat`,
+        type: 'action',
+        extensionPointIds: ['global.files.context-actions', 'global.files.batch-actions'],
+        action: shareAction,
+      };
+      return [menuItem, sidebarPanel, shareToChat];
     });
 
     return {

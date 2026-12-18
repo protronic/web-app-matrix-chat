@@ -1,5 +1,6 @@
 import './harness.css';
 import '@opencloud-eu/design-system/dist/design-system.css';
+import ShareToChat, {type ShareResult} from '../../src/components/ShareToChat.vue';
 import SpaceChatPanel from '../../src/components/SpaceChatPanel.vue';
 import ChatView from '../../src/views/ChatView.vue';
 import {mountInRuntime, readHarnessOptions} from './runtime';
@@ -20,5 +21,24 @@ window.addEventListener('unhandledrejection', (event) => {
 });
 
 const options = readHarnessOptions(window.location.search);
-if (options.panel) document.querySelector('#host')?.classList.add('harness-space-panel-host');
-mountInRuntime(options.panel ? SpaceChatPanel : ChatView, options, '#host');
+if (options.panel === 'space') {
+  document.querySelector('#host')?.classList.add('harness-space-panel-host');
+}
+
+/** Makes the host's close callback observable without unmounting the dialog. */
+function closeShare(result?: ShareResult) {
+  const output = document.querySelector<HTMLOutputElement>('#harness-share-closed');
+  if (!output || output.dataset.closed === 'true') return;
+  output.dataset.closed = 'true';
+  output.dataset.result = result ? JSON.stringify(result) : '';
+  output.textContent = result ? JSON.stringify(result) : 'Closed without a result';
+  output.hidden = false;
+}
+
+const view =
+  options.panel === 'space'
+    ? SpaceChatPanel
+    : options.panel === 'share'
+      ? ShareToChat
+      : ChatView;
+mountInRuntime(view, options, '#host', closeShare);
