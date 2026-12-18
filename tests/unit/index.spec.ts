@@ -75,6 +75,7 @@ describe('app definition', () => {
     expect(viewProps(routes)).toEqual({
       config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
       redirectUri: expect.stringMatching(/\/signin-callback\.html$/),
+      openCloudUrl: 'https://cloud.example.org/',
       userId: 'alice',
       roomId: undefined,
       searchUsers: expect.any(Function),
@@ -141,6 +142,7 @@ describe('app definition', () => {
     expect(extension?.panel.isVisible(context)).toBe(true);
     expect(extension?.panel.componentAttrs?.(context)).toMatchObject({
       config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
+      openCloudUrl: 'https://cloud.example.org/',
       userId: 'alice',
       space: {id: project.id, name: project.name},
       directory: expect.any(Object),

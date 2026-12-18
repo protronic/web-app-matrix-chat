@@ -107,6 +107,7 @@ export function mountInRuntime(view: Component, options: HarnessOptions, target:
         props: (route) => ({
           config,
           redirectUri,
+          openCloudUrl: window.location.origin,
           userId: options.userId,
           ...(options.panel
             ? {

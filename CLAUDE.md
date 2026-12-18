@@ -70,8 +70,14 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
 - `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
   `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
   Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
-- `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`) und
-  hält den Zustand aktuell. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums,
+- `src/files/`: Reine Logik der Dateireferenzen ohne Vue und ohne SDK: `reference.ts` (Feld
+  `eu.opencloud.file`, Body, Lesen mit Validierung), `permalink.ts` (permanenten Link
+  `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource) und `resourceId.ts`
+  (gemeinsame Id-/Namensprüfung). Geöffnete Adressen werden stets aus der eigenen Basisadresse und
+  der geprüften Id neu aufgebaut, niemals aus einer Nachricht übernommen.
+- `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
+  hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
+  Referenz. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums,
   eine Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
   der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
   der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab, `media.ts`

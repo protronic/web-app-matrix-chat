@@ -81,6 +81,7 @@ export default defineWebApplication({
         props: (route) => ({
           config,
           redirectUri,
+          openCloudUrl: configStore.serverUrl,
           userId: userStore.user?.id,
           roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
           searchUsers,
@@ -117,6 +118,7 @@ export default defineWebApplication({
           componentAttrs: (context) => ({
             config,
             redirectUri,
+            openCloudUrl: configStore.serverUrl,
             userId: userStore.user?.id,
             space: panelSpace(context),
             directory: spaceDirectory,

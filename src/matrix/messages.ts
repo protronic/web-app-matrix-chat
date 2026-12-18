@@ -1,3 +1,4 @@
+import {readFileReference, type FileReference} from '../files/reference';
 import type {MessageKind} from './types';
 
 /** What the history needs of a Matrix event, without objects of the SDK. */
@@ -19,6 +20,8 @@ export type EventDescription = {
   kind: MessageKind;
   /** Plain text; never taken from `formatted_body`. */
   text?: string;
+  /** Valid OpenCloud file reference in an `m.text` or `m.notice`, if present. */
+  file?: FileReference;
   /** Matrix id of the member a membership entry is about, if not the sender. */
   subjectId?: string;
 };
@@ -90,10 +93,16 @@ export function describeEvent(event: RawEvent): EventDescription | null {
   if (event.redacted && removable.has(event.type)) return {kind: 'removed'};
 
   if (event.type === 'm.room.message') {
-    const kind = messageKinds[text(event.content.msgtype) ?? ''] ?? 'unknown';
+    const msgtype = text(event.content.msgtype);
+    const kind = messageKinds[msgtype ?? ''] ?? 'unknown';
     if (kind !== 'text' && kind !== 'emote') return {kind};
     const body = text(event.content.body);
-    return body === undefined ? {kind: 'unknown'} : {kind, text: body};
+    if (body === undefined) return {kind: 'unknown'};
+    const file =
+      msgtype === 'm.text' || msgtype === 'm.notice'
+        ? readFileReference(event.content)
+        : null;
+    return {kind, text: body, ...(file ? {file} : {})};
   }
   if (event.type === 'm.room.member' && event.stateKey !== undefined) {
     return describeMembership(event);

@@ -17,6 +17,8 @@ const props = defineProps<{
   config: ChatConfigResult;
   userId?: string;
   redirectUri?: string;
+  /** Base address of OpenCloud Web, used for permanent file links. */
+  openCloudUrl: string;
   /** Null while the host is not showing a single project-space selection. */
   space: {id: string; name: string} | null;
   directory: SpaceDirectory;
@@ -59,6 +61,7 @@ function startSpaceChat(current: ChatSession) {
   const directory = props.directory;
   const client = startChatClient({
     homeserverUrl: current.homeserverUrl,
+    openCloudUrl: props.openCloudUrl,
     userId: current.userId,
     deviceId: current.deviceId,
     accessToken: tokenSource.accessToken,

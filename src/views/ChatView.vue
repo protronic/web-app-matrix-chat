@@ -31,6 +31,8 @@ const props = defineProps<{
   userId?: string;
   /** Address of the return page of the sign-in (`signin-callback.html`). */
   redirectUri?: string;
+  /** Base address of OpenCloud Web, used for permanent file links. */
+  openCloudUrl: string;
   /** Id of the room that is open, from the route; reloading and "back" keep it. */
   roomId?: string;
   /** User search of OpenCloud, offered only when the host provides it. */
@@ -80,6 +82,7 @@ function startChat(current: ChatSession) {
   stopChat();
   const client = startChatClient({
     homeserverUrl: current.homeserverUrl,
+    openCloudUrl: props.openCloudUrl,
     userId: current.userId,
     deviceId: current.deviceId,
     accessToken: tokenSource.accessToken,
