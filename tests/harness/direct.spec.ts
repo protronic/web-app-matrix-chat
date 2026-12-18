@@ -194,6 +194,62 @@ test('shows the profile display name of an invited DM peer in the list and title
   ).toHaveLength(1);
 });
 
+test('keeps invited member names and the missing-account hint after a reload', async ({
+  page,
+  homeserver,
+  pageErrors,
+}) => {
+  const carol = '@carol:matrix.example.org';
+  const newbie = '@newbie:matrix.example.org';
+  homeserver.addAccount(bob, 'Bob Example');
+  homeserver.addRoom({id: '!dm:x', members: {[bob]: {membership: 'invite'}}});
+  homeserver.setDirect(bob, ['!dm:x']);
+  homeserver.addRoom({
+    id: '!unnamed:x',
+    members: {[carol]: {membership: 'invite', displayName: 'Carol Member'}},
+  });
+  homeserver.addRoom({id: '!missing:x', members: {[newbie]: {membership: 'invite'}}});
+  homeserver.setDirect(newbie, ['!missing:x']);
+
+  await start(page);
+  const bobRoom = page.getByTestId('matrix-chat-room').filter({hasText: 'Bob Example'});
+  const carolRoom = page.getByTestId('matrix-chat-room').filter({hasText: 'Carol Member'});
+  const missingRoom = page.getByTestId('matrix-chat-room').filter({hasText: 'newbie'});
+  await expect(bobRoom).toHaveCount(1);
+  await expect(carolRoom).toHaveCount(1);
+  await missingRoom.click();
+  await expect(withoutAccount(page)).toBeVisible();
+
+  // The reload creates a new SDK client and therefore a completely fresh sync.
+  const requestCount = homeserver.requests.length;
+  await page.reload();
+  await expect(page.getByTestId('matrix-chat-connection')).toHaveAttribute('data-state', 'ready');
+  await expect(bobRoom).toHaveCount(1);
+  await expect(carolRoom).toHaveCount(1);
+  await expect(withoutAccount(page)).toBeVisible();
+  await bobRoom.click();
+  await expect(roomTitle(page)).toHaveText('Bob Example');
+  await carolRoom.click();
+  await expect(roomTitle(page)).toHaveText('Carol Member');
+  await missingRoom.click();
+  await expect(withoutAccount(page)).toContainText('newbie');
+
+  const reloadRequests = homeserver.requests.slice(requestCount);
+  expect(
+    reloadRequests.filter(
+      (request) => request.method === 'GET' && /\/members\?/.test(request.url),
+    ),
+  ).toHaveLength(3);
+  expect(
+    reloadRequests.filter(
+      (request) =>
+        request.method === 'GET' &&
+        decodeURIComponent(new URL(request.url).pathname).endsWith(`/profile/${bob}`),
+    ),
+  ).toHaveLength(1);
+  expectOnlyFailedRequests(pageErrors);
+});
+
 test('Escape closes the search and returns focus to its button', async ({
   page,
   homeserver,

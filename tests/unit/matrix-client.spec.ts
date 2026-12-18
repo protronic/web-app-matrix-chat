@@ -137,6 +137,14 @@ const historyRequests = (homeserver: MockHomeserver) =>
   homeserver.requests.filter(
     (request) => request.method === 'GET' && /\/messages\?/.test(request.url),
   );
+const memberRequests = (homeserver: MockHomeserver, roomId?: string) =>
+  homeserver.requests.filter((request) => {
+    if (request.method !== 'GET') return false;
+    const path = decodeURIComponent(new URL(request.url).pathname);
+    return roomId
+      ? path.endsWith(`/rooms/${roomId}/members`)
+      : /\/rooms\/[^/]+\/members$/.test(path);
+  });
 
 describe('connection', () => {
   it('starts as loading and becomes ready with the first answer of the homeserver', async () => {
@@ -321,16 +329,21 @@ describe('rooms', () => {
     expect(renamed.rooms[0].lastMessage).toMatchObject({kind: 'room-renamed', text: 'Plans'});
   });
 
-  it('names an unnamed non-DM room after invited members instead of using Empty room', async () => {
+  it('names an unnamed non-DM room after an invited member loaded after a fresh sync', async () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!unnamed:x',
       members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
     });
     const client = start({emptyRoomName: 'Translated empty room'});
-    const state = await ready(client);
-    expect(state.rooms[0].name).toBe('Bob');
+    const state = await until(client, (current) => current.rooms[0]?.name === 'Bob');
     expect(state.rooms[0].name).not.toBe('Empty room');
+    expect(memberRequests(homeserver, '!unnamed:x')).toHaveLength(1);
+
+    client.selectRoom('!unnamed:x');
+    client.selectRoom(null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(memberRequests(homeserver, '!unnamed:x')).toHaveLength(1);
   });
 
   it('uses the supplied text for an unnamed room without other members', async () => {
@@ -339,6 +352,52 @@ describe('rooms', () => {
     const client = start({emptyRoomName: 'Translated empty room'});
     const state = await ready(client);
     expect(state.rooms[0].name).toBe('Translated empty room');
+  });
+
+  it('does not load members for a named or aliased non-DM or a room without invitees', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!named:x',
+      name: 'Named room',
+      members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
+    });
+    homeserver.addRoom({
+      id: '!alias:x',
+      members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
+      events: [
+        {
+          type: 'm.room.canonical_alias',
+          state_key: '',
+          content: {alias: '#alias:matrix.example.org'},
+        },
+      ],
+    });
+    homeserver.addRoom({id: '!joined:x', members: {[bob]: 'Bob'}});
+    const client = start();
+    await ready(client);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(memberRequests(homeserver)).toEqual([]);
+  });
+
+  it('keeps the sync state and does not retry a failed invited-member load', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!unnamed:x',
+      members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
+    });
+    homeserver.failNextMatching(/\/members$/, 500, {
+      errcode: 'M_UNKNOWN',
+      error: 'Broken member list',
+    });
+    const client = start({emptyRoomName: 'Translated empty room'});
+    await vi.waitFor(() => expect(memberRequests(homeserver, '!unnamed:x')).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(client.state.getSnapshot().rooms[0]?.name).toBe('Translated empty room');
+
+    client.selectRoom('!unnamed:x');
+    client.selectRoom(null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(memberRequests(homeserver, '!unnamed:x')).toHaveLength(1);
   });
 
   it('joins several member names without English SDK words and keeps a stable order', async () => {
@@ -355,9 +414,12 @@ describe('rooms', () => {
       },
     });
     const client = start();
-    const state = await ready(client);
-    expect(state.rooms[0].name).toBe('bob, Carol, Dave +1');
+    const state = await until(
+      client,
+      (current) => current.rooms[0]?.name === 'bob, Carol, Dave +1',
+    );
     expect(state.rooms[0].name).not.toMatch(/\band\b|\bothers\b|Inviting|Empty room/);
+    expect(memberRequests(homeserver, '!group:x')).toHaveLength(1);
   });
 
   it('does not list spaces', async () => {
@@ -525,7 +587,7 @@ describe('direct messages', () => {
     expect(state.invites[0].roomName).not.toBe('Empty room');
   });
 
-  it('checks an invited peer once without selection and reports a missing account', async () => {
+  it('loads an invited DM peer after a fresh sync, checks the profile once and reports a missing account', async () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!dm:x',
@@ -534,7 +596,8 @@ describe('direct messages', () => {
     homeserver.setDirect(bob, ['!dm:x']);
     const client = start();
     await ready(client);
-    expect(profileRequests(homeserver)).toHaveLength(1);
+    await vi.waitFor(() => expect(profileRequests(homeserver)).toHaveLength(1));
+    expect(memberRequests(homeserver, '!dm:x')).toHaveLength(1);
 
     client.selectRoom('!dm:x');
     const missing = await until(
@@ -548,6 +611,7 @@ describe('direct messages', () => {
     client.selectRoom('!dm:x');
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(profileRequests(homeserver)).toHaveLength(1);
+    expect(memberRequests(homeserver, '!dm:x')).toHaveLength(1);
     expect(client.state.getSnapshot().timeline?.peerWithoutAccount).toBe(true);
     for (const request of profileRequests(homeserver)) {
       expect(request.url).not.toContain('first-access');
@@ -568,6 +632,7 @@ describe('direct messages', () => {
     );
     expect(joined.timeline.peerWithoutAccount).toBe(false);
     expect(profileRequests(homeserver)).toHaveLength(1);
+    expect(memberRequests(homeserver, '!dm:x')).toHaveLength(1);
   });
 
   it('keeps peerWithoutAccount false when the invited peer has an account', async () => {
@@ -593,7 +658,7 @@ describe('direct messages', () => {
     expect(client.state.getSnapshot().timeline?.peerWithoutAccount).toBe(false);
   });
 
-  it('uses profile display names for every invited DM in the room list', async () => {
+  it('uses profile display names for invited DMs loaded after a fresh sync', async () => {
     const {homeserver, start} = setup();
     homeserver.addAccount(bob, 'Bob Example');
     homeserver.addAccount(carol, 'Carol Example');
@@ -621,6 +686,8 @@ describe('direct messages', () => {
     expect(state.rooms.find((room) => room.id === '!dm-carol:x')?.name).toBe('Member Carol');
     expect(profileRequests(homeserver, bob)).toHaveLength(1);
     expect(profileRequests(homeserver, carol)).toHaveLength(1);
+    expect(memberRequests(homeserver, '!dm-bob:x')).toHaveLength(1);
+    expect(memberRequests(homeserver, '!dm-carol:x')).toHaveLength(1);
 
     client.selectRoom('!dm-bob:x');
     expect(client.state.getSnapshot().rooms.find((room) => room.id === '!dm-bob:x')?.name).toBe(
@@ -631,6 +698,8 @@ describe('direct messages', () => {
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(profileRequests(homeserver, bob)).toHaveLength(1);
     expect(profileRequests(homeserver, carol)).toHaveLength(1);
+    expect(memberRequests(homeserver, '!dm-bob:x')).toHaveLength(1);
+    expect(memberRequests(homeserver, '!dm-carol:x')).toHaveLength(1);
   });
 
   it('keeps the localpart when a profile has no display name', async () => {
@@ -1063,8 +1132,10 @@ describe('history', () => {
       {kind: 'image', text: undefined, subjectName: undefined},
       {kind: 'file', text: undefined, subjectName: undefined},
       {kind: 'encrypted', text: undefined, subjectName: undefined},
-      {kind: 'member-invited', text: undefined, subjectName: 'Dave'},
+      // This named non-DM does not load members; lazy state does not know Dave.
+      {kind: 'member-invited', text: undefined, subjectName: '@dave:matrix.example.org'},
     ]);
+    expect(memberRequests(homeserver, '!a:x')).toEqual([]);
     expect(JSON.stringify(client.state.getSnapshot())).not.toContain('onerror');
   });
 

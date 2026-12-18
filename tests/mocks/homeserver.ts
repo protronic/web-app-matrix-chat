@@ -578,17 +578,26 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
 
   const isState = (event: MockEvent) => event.state_key !== undefined;
 
-  /** Timeline limit of the filter a `/sync` names, 10 like a homeserver without one. */
-  function timelineLimit(filter: string | null): number {
+  type RoomFilter = {
+    timeline?: {limit?: unknown};
+    state?: {lazy_load_members?: unknown};
+  };
+
+  /** The room part of the inline filter or of a filter id a `/sync` names. */
+  function roomFilter(filter: string | null): RoomFilter {
     let definition: Record<string, unknown> | undefined;
     if (filter?.startsWith('{')) definition = JSON.parse(filter) as Record<string, unknown>;
     else if (filter) definition = filters[Number(filter)];
-    const room = definition?.room as {timeline?: {limit?: unknown}} | undefined;
-    const limit = room?.timeline?.limit;
+    return (definition?.room ?? {}) as RoomFilter;
+  }
+
+  /** Timeline limit of a `/sync` filter, 10 like a homeserver without one. */
+  function timelineLimit(filter: RoomFilter): number {
+    const limit = filter.timeline?.limit;
     return typeof limit === 'number' ? limit : 10;
   }
 
-  /** A v3 summary with counts and joined heroes; invited-only peers can leave heroes empty. */
+  /** A v3 summary with counts and joined heroes; invited-only peers omit heroes. */
   function roomSummary(room: MockRoom): Record<string, unknown> {
     const members = new Map<string, string>();
     for (const event of room.events) {
@@ -607,7 +616,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
     heroes.sort();
     return {
-      'm.heroes': heroes.slice(0, 5),
+      // Tuwunel omits heroes when all other members are only invited.
+      ...(heroes.length > 0 ? {'m.heroes': heroes.slice(0, 5)} : {}),
       'm.joined_member_count': joined,
       'm.invited_member_count': invited,
     };
@@ -615,7 +625,15 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
 
   function syncResponse(params: URLSearchParams): MockResponse {
     const since = params.has('since') ? Number(params.get('since')) : null;
-    const limit = timelineLimit(params.get('filter'));
+    const filter = roomFilter(params.get('filter'));
+    const limit = timelineLimit(filter);
+    const lazyLoadMembers = filter.state?.lazy_load_members === true;
+    const stateAfterField =
+      params.get('use_state_after') === 'true'
+        ? 'state_after'
+        : params.get('org.matrix.msc4222.use_state_after') === 'true'
+          ? 'org.matrix.msc4222.state_after'
+          : null;
     const join: Record<string, unknown> = {};
     const invite: Record<string, unknown> = {};
     const leave: Record<string, unknown> = {};
@@ -656,12 +674,31 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         prev_batch: `t${from}`,
       };
       // On a first or limited answer: the state before the timeline.
+      const fullState = since === null || limited || joining;
       const stateEvents = new Map<string, MockEvent>();
-      if (since === null || limited || joining) {
+      if (!stateAfterField && fullState) {
         for (const event of room.events.slice(0, from)) {
           if (isState(event)) stateEvents.set(`${event.type}|${event.state_key}`, event);
         }
       }
+
+      // MSC4222 state_after describes the end of the timeline. With lazy
+      // loading Tuwunel leaves a currently invited other member out of it;
+      // their invite can still be present in the timeline itself.
+      const stateAfterEvents = new Map<string, MockEvent>();
+      if (stateAfterField) {
+        const stateFrom = fullState ? 0 : hasNew ? firstNew : room.events.length;
+        for (const event of room.events.slice(stateFrom)) {
+          if (isState(event)) stateAfterEvents.set(`${event.type}|${event.state_key}`, event);
+        }
+      }
+      const visibleStateAfter = [...stateAfterEvents.values()].filter(
+        (event) =>
+          !lazyLoadMembers ||
+          event.type !== 'm.room.member' ||
+          event.state_key === userId ||
+          event.content.membership !== 'invite',
+      );
       const ephemeral: unknown[] = [];
       if (room.readUpTo && (since === null || room.readUpTo.at > since)) {
         ephemeral.push({
@@ -671,7 +708,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       }
       join[room.id] = {
         timeline,
-        state: {events: [...stateEvents.values()]},
+        ...(stateAfterField
+          ? {[stateAfterField]: {events: visibleStateAfter}}
+          : {state: {events: [...stateEvents.values()]}}),
         ephemeral: {events: ephemeral},
         account_data: {events: []},
         unread_notifications: {notification_count: room.unread, highlight_count: 0},
@@ -875,7 +914,25 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     if (room.membership !== 'join') return matrixError(403, 'M_FORBIDDEN', 'Not in the room');
     if (method === 'GET' && action === 'messages') return messages(room, url.searchParams);
     if (method === 'GET' && action === 'members') {
-      return json(200, {chunk: room.events.filter((event) => event.type === 'm.room.member')});
+      // Current member state, optionally at the numeric next_batch token the
+      // SDK passes as `at`, with both filters supported by Tuwunel.
+      const at = url.searchParams.get('at');
+      const atStream = at && /^\d+$/.test(at) ? Number(at) : null;
+      const current = new Map<string, MockEvent>();
+      for (let index = 0; index < room.events.length; index++) {
+        const event = room.events[index];
+        if (atStream !== null && room.streamPositions[index] > atStream) continue;
+        if (event.type === 'm.room.member' && typeof event.state_key === 'string') {
+          current.set(event.state_key, event);
+        }
+      }
+      const membership = url.searchParams.get('membership');
+      const notMembership = url.searchParams.get('not_membership');
+      const chunk = [...current.values()]
+        .filter((event) => !membership || event.content.membership === membership)
+        .filter((event) => !notMembership || event.content.membership !== notMembership)
+        .map((event) => ({...event, room_id: room.id}));
+      return json(200, {chunk});
     }
     if (method === 'PUT' && action === 'send') {
       // Like Tuwunel: encryption is switched off at the server.

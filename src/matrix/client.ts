@@ -155,6 +155,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   let autoBackfill: AutoBackfill | null = null;
   /** Normalized SDK names, used only when lazy loading left no member names. */
   const normalizedRoomNames = new WeakMap<Room, {name: string; fromSdkNames: boolean}>();
+  /** At most one invited-member load for each SDK room object, including a failed one. */
+  const invitedMemberLoads = new WeakSet<Room>();
   const directOpenings = new Map<string, Promise<string | null>>();
   const profileChecks = new Map<string, Promise<ProfileResult>>();
   const profileResults = new Map<string, ProfileResult>();
@@ -258,14 +260,19 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     return name;
   }
 
-  /** Keeps explicit names and aliases, and replaces every generated SDK name. */
-  function roomDisplayName(room: Room): string {
+  /** The name or canonical alias explicitly given to the room, if it has one. */
+  function explicitRoomName(room: Room): string | null {
     const name = room.currentState
       .getStateEvents(roomNameEventType, '')
       ?.getContent().name;
     if (typeof name === 'string' && name.trim() !== '') return name;
-    const alias = room.getCanonicalAlias();
-    if (alias) return alias;
+    return room.getCanonicalAlias() || null;
+  }
+
+  /** Keeps explicit names and aliases, and replaces every generated SDK name. */
+  function roomDisplayName(room: Room): string {
+    const explicit = explicitRoomName(room);
+    if (explicit) return explicit;
     const normalized = normalizedRoomNames.get(room);
     if (normalized?.fromSdkNames && normalized.name === room.name) return normalized.name;
     return unnamedRoomName(room);
@@ -405,6 +412,50 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     );
   }
 
+  /** Whether lazy loading can have hidden an invitee needed for this room's name or DM state. */
+  function needsInvitedMembers(room: Room): boolean {
+    const invitedCount = room.getInvitedMemberCount();
+    if (!isSyncedJoin(room) || invitedCount === 0) return false;
+
+    const peerId = directPeer(room.roomId);
+    if (peerId) return !room.getMember(peerId);
+    if (explicitRoomName(room)) return false;
+
+    const members = room.getMembers();
+    const hasOtherMembers = members.some(
+      (member) =>
+        member.userId !== options.userId &&
+        (member.membership === 'join' || member.membership === 'invite'),
+    );
+    const knownInvites = members.filter((member) => member.membership === 'invite').length;
+    return !hasOtherMembers || knownInvites < invitedCount;
+  }
+
+  /**
+   * Repairs the one lazy-loading gap relevant here, once for this room object.
+   * The SDK's out-of-band member path updates currentState itself and lets a
+   * later sync supersede these events. `members()` alone would only fetch JSON.
+   */
+  function maybeLoadInvitedMembers(room: Room): void {
+    const running = client;
+    if (
+      stopped ||
+      !running ||
+      invitedMemberLoads.has(room) ||
+      !needsInvitedMembers(room)
+    ) {
+      return;
+    }
+    invitedMemberLoads.add(room);
+    const finish = (): void => {
+      if (!stopped && client === running && running.getRoom(room.roomId) === room) {
+        queueRefresh();
+      }
+    };
+    // The second callback consumes a failure; the WeakSet prevents a retry loop.
+    void room.loadMembersIfNeeded().then(finish, finish);
+  }
+
   /** Shares the request, loading state and error handling with manual pagination. */
   async function fetchOlder(room: Room): Promise<boolean> {
     const running = client;
@@ -517,6 +568,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       if (membership === 'invite') invites.push(toInvite(room));
       // Spaces group rooms; they are no chat rooms themselves.
       else if (membership === 'join' && !room.isSpaceRoom()) {
+        maybeLoadInvitedMembers(room);
         rooms.push(toSummary(room));
         // Every invited DM peer in the list gets one cached profile lookup.
         checkPeerProfile(room);

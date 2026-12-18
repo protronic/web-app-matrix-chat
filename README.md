@@ -305,9 +305,10 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] `lynn` beginnt eine neue Unterhaltung mit `dennis` und schreibt; `dennis` nimmt die Einladung
       an und sieht die Nachricht sofort, ohne „Ältere Nachrichten laden“ zu klicken.
 - [ ] Die Unterhaltung mit einem eingeladenen Gegenüber, das ein Konto hat, trägt dessen
-      Anzeigenamen in der Raumliste und im Titel.
+      Anzeigenamen in der Raumliste und im Titel, auch nach dem Neuladen der Seite.
 - [ ] Die Raumliste enthält in der deutschen Oberfläche keine englischen Raumnamen; Räume ohne
-      eigene Namen verwenden ihre Mitglieder oder „Raum ohne Namen“.
+      eigene Namen verwenden ihre Mitglieder oder „Raum ohne Namen“, auch nach dem Neuladen. Der
+      Hinweis auf ein Gegenüber ohne Konto bleibt ebenfalls erhalten.
 
 **Direktnachrichten**
 
