@@ -49,7 +49,8 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
   Zuständen. Texte englisch im Code (`$gettext`), deutsch in `l10n/translations.json`; ein
   Unit-Test prüft, dass keine Übersetzung fehlt.
 - `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht, Eingabefeld,
-  Zustandshinweis und `NewConversation.vue` (Namenssuche für eine neue Direktnachricht). Sie
+  Zustandshinweis, `NewConversation.vue` (Namenssuche für eine neue Direktnachricht) und
+  `FileCard.vue` (Dateikarte im Verlauf mit permanentem Link und OpenCloud-Nachschlag). Sie
   verwenden die global registrierten Komponenten des Design-Systems (`oc-button`, `oc-list`,
   `oc-textarea`, `oc-text-input`, `oc-spinner`, `oc-icon`, `oc-avatar`, …) und `router-link`;
   nichts davon wird importiert (weder Design-System noch vue-router gehören ins Bundle, vue-router
@@ -72,9 +73,11 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
   Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
 - `src/files/`: Reine Logik der Dateireferenzen ohne Vue und ohne SDK: `reference.ts` (Feld
   `eu.opencloud.file`, Body, Lesen mit Validierung), `permalink.ts` (permanenten Link
-  `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource) und `resourceId.ts`
-  (gemeinsame Id-/Namensprüfung). Geöffnete Adressen werden stets aus der eigenen Basisadresse und
-  der geprüften Id neu aufgebaut, niemals aus einer Nachricht übernommen.
+  `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource), `resourceId.ts`
+  (gemeinsame Id-/Namensprüfung), `cards.ts` (Text und Dateikarten einer Nachricht) und
+  `lookup.ts` (Ressourcen über Graph nachschlagen, mit Zwischenspeicher). Geöffnete Adressen
+  werden stets aus der eigenen Basisadresse und der geprüften Id neu aufgebaut, niemals aus einer
+  Nachricht übernommen.
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
   hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
   Referenz. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums,
@@ -98,14 +101,17 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
   Fixture `directory` nach.
 - `tests/mocks/spaceDirectory.ts`: nachgebildete Graph-Schnittstelle für Berechtigungen, Gruppen
   und Benutzer für Unit-Tests und Harness.
+- `tests/mocks/driveItems.ts`: nachgebildete Graph-Ressourcen für Dateikarten in Unit-Tests und
+  Harness.
 - `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
   Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
   `elementWebUrl`, `user`, `searchMinLength`), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln
   in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in der Konsole). Die Fixture
-  `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung. Die Seite kann auch den Tab
-  zeigen; Optionen für den Tab siehe `runtime.ts`.
+  `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung, `files` die DriveItem-Aufrufe
+  der Dateikarten; `runtime.ts` stellt deren zwischengespeicherten Lookup für Ansicht und Tab
+  bereit. Die Seite kann auch den Tab zeigen; Optionen für den Tab siehe `runtime.ts`.
 
 ## Einsatz
 Gebaut und ausgerollt wird in protronic/opencloud-compose (`web-app-submodules/build-web-extensions.sh`,

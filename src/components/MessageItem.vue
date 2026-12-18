@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import {computed} from 'vue';
 import {useGettext} from 'vue3-gettext';
+import {messageCards} from '../files/cards';
 import type {Message} from '../matrix/types';
 import {formatDate, formatTime, isoTime} from '../ui/format';
 import {splitLinks} from '../ui/links';
 import {hintText, isRoomEvent, isShownInElement, isTextKind} from '../ui/messageText';
+import FileCard, {type FileCardContext} from './FileCard.vue';
 
 const props = defineProps<{
   message: Message;
@@ -12,6 +14,8 @@ const props = defineProps<{
   showSender: boolean;
   /** Address of the room in Element Web, if Element Web is configured. */
   elementRoomUrl?: string;
+  /** OpenCloud address and resource lookup; without them no cards are shown. */
+  fileCards?: FileCardContext;
 }>();
 
 defineEmits<{
@@ -23,10 +27,23 @@ defineEmits<{
 const {$gettext, current} = useGettext();
 
 const roomEvent = computed(() => isRoomEvent(props.message.kind));
-/** The text with its links; null for the kinds that show as a hint. */
-const parts = computed(() =>
-  isTextKind(props.message.kind) ? splitLinks(hintText(props.message, $gettext)) : null,
+/** Text messages can carry a file reference or links to OpenCloud resources. */
+const cardContent = computed(() =>
+  props.message.kind === 'text'
+    ? messageCards(props.message, props.fileCards?.baseUrl)
+    : null,
 );
+const cards = computed(() => cardContent.value?.cards ?? []);
+/** The text with its links; null for the kinds that show as a hint. */
+const parts = computed(() => {
+  if (!isTextKind(props.message.kind)) return null;
+  // An emote keeps its sender prefix. Without a context messageCards returns the
+  // unchanged body and no cards, so file messages keep their old representation.
+  if (props.message.kind === 'emote') {
+    return splitLinks(hintText(props.message, $gettext));
+  }
+  return splitLinks(cardContent.value?.text ?? '');
+});
 const hint = computed(() => hintText(props.message, $gettext));
 const time = computed(() => formatTime(props.message.timestamp, {locale: current}));
 const fullTime = computed(
@@ -63,8 +80,26 @@ const fullTime = computed(
         <p v-if="showSender" class="matrix-chat-message-sender">
           {{ message.own ? $gettext('You') : message.senderName }}
         </p>
-        <!-- Text only, never HTML of the message. One line: white space counts here. -->
-        <p v-if="parts" class="matrix-chat-message-text" data-testid="matrix-chat-message-text"><template v-for="(part, index) in parts" :key="index"><a v-if="part.type === 'link'" :href="part.href" target="_blank" rel="noopener noreferrer">{{ part.text }}</a><template v-else>{{ part.text }}</template></template></p>
+        <template v-if="parts !== null">
+          <!-- Text only, never HTML of the message. One line: white space counts here. -->
+          <p
+            v-if="parts.length > 0"
+            class="matrix-chat-message-text"
+            data-testid="matrix-chat-message-text"
+          ><template v-for="(part, index) in parts" :key="index"><a v-if="part.type === 'link'" :href="part.href" target="_blank" rel="noopener noreferrer">{{ part.text }}</a><template v-else>{{ part.text }}</template></template></p>
+          <div
+            v-if="fileCards && cards.length > 0"
+            class="matrix-chat-message-cards"
+          >
+            <file-card
+              v-for="card in cards"
+              :key="card.id"
+              :card="card"
+              :base-url="fileCards.baseUrl"
+              :lookup="fileCards.lookup"
+            />
+          </div>
+        </template>
         <p v-else class="matrix-chat-message-hint" data-testid="matrix-chat-message-hint">
           <span>{{ hint }}</span>
           <a
@@ -159,6 +194,16 @@ const fullTime = computed(
 .matrix-chat-message-text {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.matrix-chat-message-cards {
+  display: grid;
+  gap: 0.375rem;
+  min-width: 0;
+}
+
+.matrix-chat-message-text + .matrix-chat-message-cards {
+  margin-top: 0.375rem;
 }
 
 .matrix-chat-message-text a,

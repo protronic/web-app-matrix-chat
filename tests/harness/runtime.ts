@@ -4,7 +4,8 @@ import {createRouter, createWebHashHistory, RouterView} from 'vue-router';
 import {createGettext} from 'vue3-gettext';
 import translations from '../../l10n/translations.json';
 import {parseChatConfig} from '../../src/config';
-import {graphSpaceDirectory} from '../../src/space/graphDirectory';
+import {cachedResourceLookup, graphResourceLookup} from '../../src/files/lookup';
+import {graphSpaceDirectory, type GraphGet} from '../../src/space/graphDirectory';
 import {graphUserSearch} from '../../src/ui/userSearch';
 import {themes} from './themes';
 
@@ -60,8 +61,9 @@ export function readHarnessOptions(search: string): HarnessOptions {
  * design system with the colours of the theme, the router and, as route props
  * like in `src/index.ts`, the checked configuration of the app, the signed-in
  * user, the return page of the sign-in (served from `public/` like in
- * OpenCloud) and the room of the address. The route is in the fragment
- * (`#/<room id>`), the options of the harness stay in the query.
+ * OpenCloud), Graph lookups for spaces and file cards, and the room of the
+ * address. The route is in the fragment (`#/<room id>`), the options of the
+ * harness stay in the query.
  */
 export function mountInRuntime(view: Component, options: HarnessOptions, target: string): App {
   const config = parseChatConfig(options.applicationConfig);
@@ -88,15 +90,31 @@ export function mountInRuntime(view: Component, options: HarnessOptions, target:
     };
     return payload.value ?? [];
   });
-  // The space panel uses the same Graph adapter as OpenCloud, against this origin.
-  const spaceDirectory = graphSpaceDirectory(async (path, requestOptions) => {
+  // Space membership and file cards use the same Graph adapters as OpenCloud,
+  // against this origin. Like axios, failures carry the status for the resource
+  // lookup; the space directory keeps its existing error text.
+  const fetchGraph = async (
+    path: string,
+    requestOptions: {signal?: AbortSignal} | undefined,
+    directory: string,
+  ): Promise<unknown> => {
     const response = await fetch(new URL(path, window.location.origin).href, {
       headers: {Accept: 'application/json'},
       signal: requestOptions?.signal,
     });
-    if (!response.ok) throw new Error(`The space directory answered with ${response.status}`);
+    if (!response.ok) {
+      throw Object.assign(new Error(`The ${directory} answered with ${response.status}`), {
+        response: {status: response.status},
+      });
+    }
     return (await response.json()) as unknown;
-  });
+  };
+  const graphGet: GraphGet = (path, requestOptions) =>
+    fetchGraph(path, requestOptions, 'Graph');
+  const spaceDirectory = graphSpaceDirectory((path, requestOptions) =>
+    fetchGraph(path, requestOptions, 'space directory'),
+  );
+  const lookupResource = cachedResourceLookup(graphResourceLookup(graphGet));
   const router = createRouter({
     history: createWebHashHistory(),
     routes: [
@@ -108,6 +126,7 @@ export function mountInRuntime(view: Component, options: HarnessOptions, target:
           config,
           redirectUri,
           openCloudUrl: window.location.origin,
+          lookupResource,
           userId: options.userId,
           ...(options.panel
             ? {

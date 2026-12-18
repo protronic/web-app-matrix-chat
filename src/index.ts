@@ -17,6 +17,7 @@ import {appId, appPath, chatRouteName} from './app';
 import {browserDeps} from './auth/browser';
 import {followOwner} from './auth/session';
 import {parseChatConfig} from './config';
+import {cachedResourceLookup, graphResourceLookup} from './files/lookup';
 import {graphSpaceDirectory, type GraphGet} from './space/graphDirectory';
 import {graphUserSearch} from './ui/userSearch';
 import {panelSpace, type SpacePanelItem} from './ui/spacePanel';
@@ -47,6 +48,7 @@ export default defineWebApplication({
       return data;
     };
     const spaceDirectory = graphSpaceDirectory(graphGet);
+    const lookupResource = cachedResourceLookup(graphResourceLookup(graphGet));
     // Resolve the authenticated Graph client when a search runs, not during setup.
     const searchUsers = graphUserSearch((options, requestOptions) =>
       clientService.graphAuthenticated.users.listUsers(options, requestOptions),
@@ -82,6 +84,7 @@ export default defineWebApplication({
           config,
           redirectUri,
           openCloudUrl: configStore.serverUrl,
+          lookupResource,
           userId: userStore.user?.id,
           roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
           searchUsers,
@@ -119,6 +122,7 @@ export default defineWebApplication({
             config,
             redirectUri,
             openCloudUrl: configStore.serverUrl,
+            lookupResource,
             userId: userStore.user?.id,
             space: panelSpace(context),
             directory: spaceDirectory,

@@ -13,12 +13,14 @@ import {
 import {useGettext} from 'vue3-gettext';
 import type {ChatSession} from '../auth/session';
 import ChatNotice from '../components/ChatNotice.vue';
+import type {FileCardContext} from '../components/FileCard.vue';
 import NewConversation from '../components/NewConversation.vue';
 import RoomConversation from '../components/RoomConversation.vue';
 import RoomList, {type InviteStatus} from '../components/RoomList.vue';
 import {useChatSession} from '../composables/useChatSession';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
+import type {ResourceLookup} from '../files/lookup';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import {elementHomeUrl, elementRoomUrl} from '../ui/element';
@@ -33,6 +35,8 @@ const props = defineProps<{
   redirectUri?: string;
   /** Base address of OpenCloud Web, used for permanent file links. */
   openCloudUrl: string;
+  /** Lookup of OpenCloud resources for file cards, if the host provides it. */
+  lookupResource?: ResourceLookup;
   /** Id of the room that is open, from the route; reloading and "back" keep it. */
   roomId?: string;
   /** User search of OpenCloud, offered only when the host provides it. */
@@ -42,6 +46,11 @@ const props = defineProps<{
 }>();
 
 const {$gettext} = useGettext();
+const fileCards = computed<FileCardContext | undefined>(() =>
+  props.lookupResource
+    ? {baseUrl: props.openCloudUrl, lookup: props.lookupResource}
+    : undefined,
+);
 const {
   problem,
   deps,
@@ -374,6 +383,7 @@ onBeforeUnmount(() => {
             :rooms="chat.rooms"
             :invites="chat.invites"
             :selected-room-id="selectedRoomId ?? undefined"
+            :open-cloud-url="openCloudUrl"
             :invite-status="inviteStatus"
             :now="now"
             @accept="answerInvite($event, true)"
@@ -397,6 +407,7 @@ onBeforeUnmount(() => {
             :timeline="timeline"
             :peer-without-account="timeline.peerWithoutAccount"
             :element-room-url="selectedRoomElementUrl"
+            :file-cards="fileCards"
             :now="now"
             @load-older="chatClient?.loadOlder()"
             @send="chatClient?.sendText($event)"

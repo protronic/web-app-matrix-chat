@@ -5,12 +5,14 @@ import type {ChatSession} from '../auth/session';
 import {useChatSession} from '../composables/useChatSession';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
+import type {ResourceLookup} from '../files/lookup';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import {createSpaceChat, emptySpaceChatState, type SpaceChat} from '../space/spaceChat';
 import type {SpaceDirectory} from '../space/members';
 import {elementRoomUrl} from '../ui/element';
 import ChatNotice from './ChatNotice.vue';
+import type {FileCardContext} from './FileCard.vue';
 import RoomConversation from './RoomConversation.vue';
 
 const props = defineProps<{
@@ -19,12 +21,19 @@ const props = defineProps<{
   redirectUri?: string;
   /** Base address of OpenCloud Web, used for permanent file links. */
   openCloudUrl: string;
+  /** Lookup of OpenCloud resources for file cards, if the host provides it. */
+  lookupResource?: ResourceLookup;
   /** Null while the host is not showing a single project-space selection. */
   space: {id: string; name: string} | null;
   directory: SpaceDirectory;
 }>();
 
 const {$gettext} = useGettext();
+const fileCards = computed<FileCardContext | undefined>(() =>
+  props.lookupResource
+    ? {baseUrl: props.openCloudUrl, lookup: props.lookupResource}
+    : undefined,
+);
 const {
   problem,
   deps,
@@ -422,6 +431,7 @@ onBeforeUnmount(() => {
           :timeline="timeline"
           :peer-without-account="timeline.peerWithoutAccount"
           :element-room-url="selectedRoomElementUrl"
+          :file-cards="fileCards"
           :show-back="false"
           :now="now"
           @load-older="chatClient?.loadOlder()"

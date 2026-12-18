@@ -4,6 +4,7 @@ import {useGettext} from 'vue3-gettext';
 import type {Message, Timeline} from '../matrix/types';
 import {dayKey, formatDate, relativeDay} from '../ui/format';
 import {isRoomEvent} from '../ui/messageText';
+import type {FileCardContext} from './FileCard.vue';
 import MessageItem from './MessageItem.vue';
 
 const props = defineProps<{
@@ -11,6 +12,8 @@ const props = defineProps<{
   timeline: Timeline;
   /** Address of the room in Element Web, if Element Web is configured. */
   elementRoomUrl?: string;
+  /** OpenCloud address and resource lookup for file cards, if available. */
+  fileCards?: FileCardContext;
   /** The current time, for "today" and "yesterday". */
   now: number;
 }>();
@@ -57,6 +60,7 @@ function dayText(timestamp: number): string {
 }
 
 const scroller = useTemplateRef<HTMLElement>('scroller');
+const historyList = useTemplateRef<HTMLOListElement>('historyList');
 /** The user is at the end of the history: new messages keep it there. */
 let atEnd = true;
 /** Messages arrived below while the user reads further up. */
@@ -144,11 +148,25 @@ watch(
   {flush: 'pre'},
 );
 
+let historyObserver: ResizeObserver | undefined;
+
 onMounted(() => {
   scrollToEnd();
+  // Asynchronous content such as file cards can change the list height without
+  // replacing the timeline. After that layout change, keep an end position at
+  // the end; readers further up are not pulled to the latest message.
+  if (historyList.value && typeof ResizeObserver !== 'undefined') {
+    historyObserver = new ResizeObserver(() => {
+      if (atEnd) scrollToEnd();
+    });
+    historyObserver.observe(historyList.value);
+  }
   document.addEventListener('visibilitychange', reportRead);
 });
-onBeforeUnmount(() => document.removeEventListener('visibilitychange', reportRead));
+onBeforeUnmount(() => {
+  historyObserver?.disconnect();
+  document.removeEventListener('visibilitychange', reportRead);
+});
 </script>
 
 <template>
@@ -180,7 +198,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', reportRea
           {{ $gettext('This is the beginning of the conversation.') }}
         </span>
       </div>
-      <ol class="matrix-chat-history-list">
+      <ol ref="historyList" class="matrix-chat-history-list">
         <template v-for="row in rows" :key="row.message.id">
           <li v-if="row.day" class="matrix-chat-history-day" data-testid="matrix-chat-day">
             <span>{{ row.day }}</span>
@@ -189,6 +207,7 @@ onBeforeUnmount(() => document.removeEventListener('visibilitychange', reportRea
             :message="row.message"
             :show-sender="row.showSender"
             :element-room-url="elementRoomUrl"
+            :file-cards="fileCards"
             @retry="$emit('retry', $event)"
             @discard="$emit('discard', $event)"
           />

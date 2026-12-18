@@ -1,4 +1,5 @@
 import {test as base, expect, type Page} from '@playwright/test';
+import {createMockDriveItems, type MockDriveItems} from '../mocks/driveItems';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
 import {createMockSpaceDirectory, type MockSpaceDirectory} from '../mocks/spaceDirectory';
 import {createMockUserDirectory, type MockUserDirectory} from '../mocks/userDirectory';
@@ -19,6 +20,8 @@ type HarnessFixtures = {
   directory: MockUserDirectory;
   /** Mocked space permissions, groups and user lookups at the harness origin. */
   spaces: MockSpaceDirectory;
+  /** Mocked OpenCloud DriveItems for file cards at the harness origin. */
+  files: MockDriveItems;
   /** Console errors and uncaught errors of the page. */
   pageErrors: string[];
 };
@@ -104,6 +107,23 @@ export const test = base.extend<HarnessFixtures>({
       await route.fulfill(response).catch(() => {});
     });
     await use(spaces);
+  },
+  // Depending on `spaces` registers this route after its Graph catch-all, so
+  // DriveItem requests are answered here even when a test uses both fixtures.
+  files: async (
+    {context, baseURL, spaces: _spaces, externalRequests: _externalRequests},
+    use,
+  ) => {
+    const files = createMockDriveItems();
+    const harnessOrigin = new URL(baseURL).origin;
+    await context.route('**/graph/v1beta1/drives/*/items/*', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== harnessOrigin) return route.fallback();
+      const response = files.respond({method: request.method(), url: request.url()});
+      await route.fulfill(response).catch(() => {});
+    });
+    await use(files);
   },
   pageErrors: [
     async ({page}, use) => {

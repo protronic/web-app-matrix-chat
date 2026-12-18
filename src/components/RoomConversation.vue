@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import type {Timeline} from '../matrix/types';
+import type {FileCardContext} from './FileCard.vue';
 import MessageComposer from './MessageComposer.vue';
 import MessageHistory from './MessageHistory.vue';
 
@@ -13,6 +14,8 @@ withDefaults(
     peerWithoutAccount: boolean;
     /** Address of the room in Element Web, if Element Web is configured. */
     elementRoomUrl?: string;
+    /** OpenCloud address and resource lookup for file cards, if available. */
+    fileCards?: FileCardContext;
     now: number;
   }>(),
   {showBack: true},
@@ -83,6 +86,7 @@ defineEmits<{
       :key="timeline.roomId"
       :timeline="timeline"
       :element-room-url="elementRoomUrl"
+      :file-cards="fileCards"
       :now="now"
       @load-older="$emit('loadOlder')"
       @retry="$emit('retry', $event)"
