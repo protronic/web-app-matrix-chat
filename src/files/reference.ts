@@ -3,7 +3,7 @@ import {permanentLink} from './permalink';
 
 export {isResourceId} from './resourceId';
 
-export const FILE_REFERENCE_FIELD = 'eu.opencloud.file';
+export const FILE_REFERENCE_FIELD = 'io.github.protronic.opencloud.file';
 
 export type FileReferenceKind = 'file' | 'folder';
 export type FileReference = {id: string; name: string; kind: FileReferenceKind};

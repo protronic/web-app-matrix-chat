@@ -37,7 +37,8 @@ function originOf(baseURL: string | undefined): string {
 function fileEvents(homeserver: MockHomeserver, id = roomId) {
   return (homeserver.rooms.get(id)?.events ?? []).filter(
     (event) =>
-      event.type === 'm.room.message' && event.content['eu.opencloud.file'] !== undefined,
+      event.type === 'm.room.message' &&
+      event.content['io.github.protronic.opencloud.file'] !== undefined,
   );
 }
 
@@ -206,7 +207,7 @@ test('sends a checked file reference with text and closes with its result', asyn
   expect(events[0].content).toEqual({
     msgtype: 'm.text',
     body: `Please review\nReport.pdf\n${origin}/f/${defaultReference.id}`,
-    'eu.opencloud.file': defaultReference,
+    'io.github.protronic.opencloud.file': defaultReference,
   });
   expectNoForbiddenRequests(homeserver, observed);
 });
@@ -271,7 +272,9 @@ test('sends one message per reference and puts the text only on the first', asyn
   await expect(await closedResult(page)).toEqual({roomId, roomName: 'Alpha', count: 2});
   const events = fileEvents(homeserver);
   expect(events).toHaveLength(2);
-  expect(events.map((event) => event.content['eu.opencloud.file'])).toEqual(references);
+  expect(
+    events.map((event) => event.content['io.github.protronic.opencloud.file']),
+  ).toEqual(references);
   expect(events[0].content.body).toBe(
     `Only once\nFirst.pdf\n${origin}/f/${references[0].id}`,
   );
@@ -359,7 +362,9 @@ test('reports a partial failure and retries only the second reference', async ({
   await expect(await closedResult(page)).toEqual({roomId, roomName: 'Alpha', count: 2});
   const events = fileEvents(homeserver);
   expect(events).toHaveLength(2);
-  expect(events.map((event) => event.content['eu.opencloud.file'])).toEqual(references);
+  expect(
+    events.map((event) => event.content['io.github.protronic.opencloud.file']),
+  ).toEqual(references);
   expect(events[0].content.body).toContain('Not repeated');
   expect(events[1].content.body).not.toContain('Not repeated');
   expect(sendRequests).toBe(3);

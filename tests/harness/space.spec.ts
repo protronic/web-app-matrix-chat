@@ -167,6 +167,55 @@ test('an invited member joins automatically, reads history and writes', async ({
     .toBe(true);
 });
 
+test('shows the names of earlier senders as soon as the joined history arrives', async ({
+  page,
+  homeserver,
+  spaces,
+}) => {
+  configureSpaces(spaces, [
+    {userId: 'alice-id', role: 'viewer'},
+    {userId: 'bob-id', role: 'manager'},
+    {userId: 'carol-id', role: 'viewer'},
+  ]);
+  homeserver.addInvite({
+    id: '!history:x',
+    alias,
+    name: 'Project',
+    inviter: bob,
+    inviterName: 'Bob',
+    roomVersion: '12',
+    powerLevels: {
+      users_default: 0,
+      invite: 0,
+      kick: 50,
+      state_default: 50,
+      events: {'m.room.name': 50, 'm.room.power_levels': 50},
+    },
+    events: [
+      {
+        type: 'm.room.member',
+        sender: carol,
+        state_key: carol,
+        content: {membership: 'join', displayname: 'Carol'},
+      },
+      {sender: bob, body: 'Bob was here'},
+      {sender: carol, body: 'Carol was here'},
+    ],
+  });
+  await page.goto(panelUrl());
+  await signInToChat(page);
+
+  await expect(panel(page)).toHaveAttribute('data-state', 'member');
+  for (const [text, senderName] of [
+    ['Bob was here', 'Bob'],
+    ['Carol was here', 'Carol'],
+  ]) {
+    const message = page.getByTestId('matrix-chat-message').filter({hasText: text});
+    await expect(message).toBeVisible();
+    await expect(message.locator('.matrix-chat-message-sender')).toHaveText(senderName);
+  }
+});
+
 test('shows no-access when the alias exists but the user is neither joined nor invited', async ({
   page,
   homeserver,

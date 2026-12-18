@@ -97,10 +97,10 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
   Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
 - `src/files/`: Reine Logik der Dateireferenzen ohne Vue und ohne SDK: `reference.ts` (Feld
-  `eu.opencloud.file`, Body, Lesen mit Validierung), `permalink.ts` (permanenten Link
-  `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource), `resourceId.ts`
-  (gemeinsame Id-/Namensprüfung), `cards.ts` (Text und Dateikarten einer Nachricht),
-  `lookup.ts` (Ressourcen über Graph nachschlagen, mit Zwischenspeicher), `share.ts`
+  `io.github.protronic.opencloud.file`, Body, Lesen mit Validierung), `permalink.ts`
+  (permanenten Link `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource),
+  `resourceId.ts` (gemeinsame Id-/Namensprüfung), `cards.ts` (Text und Dateikarten einer
+  Nachricht), `lookup.ts` (Ressourcen über Graph nachschlagen, mit Zwischenspeicher), `share.ts`
   (Sichtbarkeit der Aktion, Vorauswahl, Sendeablauf mit Teilerfolg) und `attach.ts` (Typen
   `PickFile` und `PickAttachment`, Liste der Anhänge und Sendeablauf, mit Unit-Tests). Beim
   Anhängen wird je Datei eine Nachricht über `sendFileReference` in Listenreihenfolge gesendet, der
@@ -110,25 +110,30 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   Nachricht übernommen.
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
   hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
-  Referenz. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums,
-  eine Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
-  der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
-  der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab, `media.ts`
-  lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und findet
-  vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Nur `sdk.ts` importiert
-  das SDK und wird per `import()` geladen;
-  außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token: `authFetch.ts`
-  setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt im Build die
-  Verschlüsselung des SDK (`vite.config.ts`).
+  Referenz. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums, eine
+  Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
+  der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts`
+  ist der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab,
+  `media.ts` lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und
+  findet vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Ältere
+  Nachrichten lädt `client.ts` mit `paginateEventTimeline`, nicht mit `scrollback`: Nur so
+  gelangen die Mitglieds-Ereignisse aus `/messages` in den Zustand, aus dem die Absendernamen
+  der älteren Nachrichten stammen. Nur `sdk.ts` importiert das SDK und wird per `import()`
+  geladen; außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token:
+  `authFetch.ts` setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt
+  im Build die Verschlüsselung des SDK (`vite.config.ts`).
 - `public/`: statische Dateien, landen unverändert in `dist/web`. `signin-callback.html` ist die
   Redirect-URI der Anmeldung (`https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html`);
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
 - `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel, `/sync` und die
   Endpunkte des Chats) für Unit-Tests (als `fetch`) und Harness (Fixture `homeserver`); Räume,
   Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`. Für Space-Räume kennt er
-  Aliase, Raumversion 12, Stufenprüfung sowie `roomState`/`members`.
-  `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die Harness-
-  Fixture `directory` nach.
+  Aliase, Raumversion 12, Stufenprüfung sowie `roomState`/`members`. Mit `lazy_load_members`
+  verhält er sich wie Tuwunel 2.1.1: `/sync` liefert im Zustand nur die Mitglieder, die im
+  Ausschnitt vorkommen, `/messages` die Mitglieds-Ereignisse der Absender im Feld `state`
+  (Option `elementHacks` wie das in offiziellen Images aktive Feature `element_hacks`).
+  `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die
+  Harness-Fixture `directory` nach.
 - `tests/mocks/spaceDirectory.ts`: nachgebildete Graph-Schnittstelle für Berechtigungen, Gruppen
   und Benutzer für Unit-Tests und Harness.
 - `tests/mocks/driveItems.ts`: nachgebildete Graph-Ressourcen für Dateikarten in Unit-Tests und

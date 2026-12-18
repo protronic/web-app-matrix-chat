@@ -354,6 +354,7 @@ describe('rooms', () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!unnamed:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
     });
     const client = start({emptyRoomName: 'Translated empty room'});
@@ -404,6 +405,7 @@ describe('rooms', () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!unnamed:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
     });
     homeserver.failNextMatching(/\/members$/, 500, {
@@ -612,6 +614,7 @@ describe('direct messages', () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!dm:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite', displayName: 'Bob', isDirect: true}},
     });
     homeserver.setDirect(bob, ['!dm:x']);
@@ -685,10 +688,12 @@ describe('direct messages', () => {
     homeserver.addAccount(carol, 'Carol Example');
     homeserver.addRoom({
       id: '!dm-bob:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite'}},
     });
     homeserver.addRoom({
       id: '!dm-carol:x',
+      creator: alice,
       members: {[carol]: {membership: 'invite', displayName: 'Member Carol'}},
     });
     homeserver.setDirect({[bob]: ['!dm-bob:x'], [carol]: ['!dm-carol:x']});
@@ -816,6 +821,63 @@ describe('invitations', () => {
     expect(state.timeline?.messages.at(-1)?.kind).toBe('member-joined');
     expect(historyRequests(homeserver)).toHaveLength(1);
     expect(new URL(historyRequests(homeserver)[0].url).searchParams.get('limit')).toBe('4');
+  });
+
+  it('shows every sender name as soon as history arrives after a lazy-loaded join', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addInvite({
+      id: '!inv:x',
+      name: 'Planning',
+      inviter: bob,
+      inviterName: 'Bob',
+      events: [
+        {
+          type: 'm.room.member',
+          sender: carol,
+          state_key: carol,
+          content: {membership: 'join', displayname: 'Carol'},
+        },
+        {sender: bob, body: 'From Bob'},
+        {sender: carol, body: 'From Carol'},
+      ],
+    });
+    const client = start();
+    await until(client, (state) => state.invites.length === 1);
+    client.selectRoom('!inv:x');
+
+    const appearances = new Map([
+      ['From Bob', [] as string[]],
+      ['From Carol', [] as string[]],
+    ]);
+    const unsubscribe = client.state.subscribe((state) => {
+      for (const message of state.timeline?.messages ?? []) {
+        const names = appearances.get(message.text ?? '');
+        if (names && names.at(-1) !== message.senderName) names.push(message.senderName);
+      }
+    });
+    try {
+      expect(await client.acceptInvite('!inv:x')).toBe(true);
+      const state = await until(client, (current) =>
+        [...appearances.keys()].every((text) => texts(current)?.includes(text)),
+      );
+      for (const [text, senderName] of [
+        ['From Bob', 'Bob'],
+        ['From Carol', 'Carol'],
+      ]) {
+        expect(state.timeline?.messages.find((message) => message.text === text)).toMatchObject({
+          senderName,
+        });
+      }
+      // No intermediate state may show the address before the display name.
+      expect([...appearances]).toEqual([
+        ['From Bob', ['Bob']],
+        ['From Carol', ['Carol']],
+      ]);
+      expect(historyRequests(homeserver)).toHaveLength(1);
+      expect(memberRequests(homeserver, '!inv:x')).toHaveLength(0);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('declines an invitation: it disappears', async () => {

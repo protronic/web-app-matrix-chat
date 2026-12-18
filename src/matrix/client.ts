@@ -617,7 +617,13 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     refresh();
     let added = false;
     try {
-      await running.scrollback(room, pageSize);
+      // This applies /messages state to the backwards RoomState before setting
+      // event metadata. scrollback() uses currentState instead and leaves
+      // lazy-loaded senders as address-only sentinels in oldState.
+      await running.paginateEventTimeline(room.getLiveTimeline(), {
+        backwards: true,
+        limit: pageSize,
+      });
       added = liveEvents(room).some((event) => {
         const id = event.getId();
         return typeof id === 'string' ? !beforeIds.has(id) : !beforeEvents.has(event);

@@ -44,7 +44,8 @@ function originOf(baseURL: string | undefined): string {
 function fileEvents(homeserver: MockHomeserver, id = roomId) {
   return (homeserver.rooms.get(id)?.events ?? []).filter(
     (event) =>
-      event.type === 'm.room.message' && event.content['eu.opencloud.file'] !== undefined,
+      event.type === 'm.room.message' &&
+      event.content['io.github.protronic.opencloud.file'] !== undefined,
   );
 }
 
@@ -120,7 +121,7 @@ test('attaches and sends one file with text in the full view', async ({
   expect(fileEvents(homeserver)[0].content).toEqual({
     msgtype: 'm.text',
     body: `Please review\nFirst.pdf\n${origin}/f/${firstId}`,
-    'eu.opencloud.file': {id: firstId, name: 'First.pdf', kind: 'file'},
+    'io.github.protronic.opencloud.file': {id: firstId, name: 'First.pdf', kind: 'file'},
   });
   expectNoMediaRequests(homeserver, media);
 });
@@ -149,7 +150,7 @@ test('sends several files sequentially in list order with text only on the first
 
   await expect.poll(() => fileEvents(homeserver)).toHaveLength(2);
   const events = fileEvents(homeserver);
-  expect(events.map((event) => event.content['eu.opencloud.file'])).toEqual([
+  expect(events.map((event) => event.content['io.github.protronic.opencloud.file'])).toEqual([
     {id: firstId, name: 'First.pdf', kind: 'file'},
     {id: secondId, name: 'Second.pdf', kind: 'file'},
   ]);
@@ -200,7 +201,7 @@ test('does not duplicate an id, removes an attachment and sends without text', a
   expect(fileEvents(homeserver)[0].content).toEqual({
     msgtype: 'm.text',
     body: `Second.pdf\n${origin}/f/${secondId}`,
-    'eu.opencloud.file': {id: secondId, name: 'Second.pdf', kind: 'file'},
+    'io.github.protronic.opencloud.file': {id: secondId, name: 'Second.pdf', kind: 'file'},
   });
   await expectPickerCalls(page, [{}, {}, {}]);
   expectNoMediaRequests(homeserver, media);
@@ -292,7 +293,7 @@ test('attaches in the space panel with the current space id', async ({
   expect(fileEvents(homeserver, spaceRoomId)[0].content).toEqual({
     msgtype: 'm.text',
     body: `First.pdf\n${origin}/f/${firstId}`,
-    'eu.opencloud.file': {id: firstId, name: 'First.pdf', kind: 'file'},
+    'io.github.protronic.opencloud.file': {id: firstId, name: 'First.pdf', kind: 'file'},
   });
   await expect(cards(page)).toHaveAttribute('data-state', 'found');
   expectNoMediaRequests(homeserver, media);

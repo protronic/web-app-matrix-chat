@@ -39,7 +39,7 @@ function referenceEvent(
     content: {
       msgtype: 'm.text',
       body: `${options.text ? `${options.text}\n` : ''}${reference.name}\n${link}`,
-      'eu.opencloud.file': reference,
+      'io.github.protronic.opencloud.file': reference,
     },
   };
 }

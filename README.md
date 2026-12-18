@@ -224,14 +224,14 @@ sich die App dort selbst (ohne Secret).
 ## Dateiverweise im Nachrichtenformat
 
 Dateien und Ordner werden als Matrix-Textnachrichten (`m.room.message` mit `msgtype: "m.text"`)
-gesendet. Das Feld `eu.opencloud.file` trägt die geprüfte Referenz; `kind` ist `"file"` oder
-`"folder"`:
+gesendet. Das Feld `io.github.protronic.opencloud.file` trägt die geprüfte Referenz; `kind` ist
+`"file"` oder `"folder"`:
 
 ```json
 {
   "msgtype": "m.text",
   "body": "Bitte prüfen\nReport.pdf\nhttps://cloud.example.org/f/storage$space!report",
-  "eu.opencloud.file": {
+  "io.github.protronic.opencloud.file": {
     "id": "storage$space!report",
     "name": "Report.pdf",
     "kind": "file"

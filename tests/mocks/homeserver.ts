@@ -44,6 +44,8 @@ export type MockHomeserverOptions = {
   allowLoopbackHttp?: boolean;
   /** Longest time in milliseconds a `/sync` without news is held; 30 seconds by default. */
   syncHoldMs?: number;
+  /** Official images enable this Tuwunel feature; false models a build without it. */
+  elementHacks?: boolean;
 };
 
 /** A room event as the homeserver sends it. */
@@ -210,6 +212,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   let eventCounter = 0;
   let clock = 1_750_000_000_000;
   const filters: Array<Record<string, unknown>> = [];
+  /** Last position at which each device was sent a member, scoped by room. */
+  const lazyLoadedMembers = new Map<string, Map<string, number>>();
   /** Media by `server/id`. */
   const media = new Map<string, {type: string; body: string}>();
 
@@ -839,9 +843,13 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     return result.sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
   }
 
-  type RoomFilter = {
-    timeline?: {limit?: unknown};
-    state?: {lazy_load_members?: unknown};
+  type LazyLoadFilter = {
+    lazy_load_members?: unknown;
+    include_redundant_members?: unknown;
+  };
+  type RoomFilter = LazyLoadFilter & {
+    timeline?: {limit?: unknown} & LazyLoadFilter;
+    state?: LazyLoadFilter;
   };
 
   /** The room part of the inline filter or of a filter id a `/sync` names. */
@@ -850,6 +858,54 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     if (filter?.startsWith('{')) definition = JSON.parse(filter) as Record<string, unknown>;
     else if (filter) definition = filters[Number(filter)];
     return (definition?.room ?? {}) as RoomFilter;
+  }
+
+  /** `/messages` takes a RoomEventFilter directly, without the `room` wrapper. */
+  function messageFilter(filter: string | null): RoomFilter {
+    return filter ? (JSON.parse(filter) as RoomFilter) : {};
+  }
+
+  /** Device and room scope of Tuwunel's lazy-loading witness rows. */
+  function lazyScope(request: MockRequest, roomId: string): string {
+    const device = deviceOf(request);
+    return JSON.stringify([device?.userId ?? userId, device?.deviceId ?? null, roomId]);
+  }
+
+  /**
+   * Returns the candidates Tuwunel sends and advances their witness rows.
+   * Official default builds retain every candidate through `element_hacks`.
+   * Without it, an unseen member and the intermediate zero position are sent
+   * once more; a later position suppresses redundant events unless requested.
+   */
+  function witnessMembers(
+    request: MockRequest,
+    roomId: string,
+    candidates: Iterable<string>,
+    token: number,
+    includeRedundant: boolean,
+  ): Set<string> {
+    const scope = lazyScope(request, roomId);
+    let seenByMember = lazyLoadedMembers.get(scope);
+    if (!seenByMember) {
+      seenByMember = new Map<string, number>();
+      lazyLoadedMembers.set(scope, seenByMember);
+    }
+    const retained = new Set<string>();
+    for (const memberId of new Set(candidates)) {
+      const seen = seenByMember.get(memberId);
+      if (
+        options.elementHacks !== false ||
+        includeRedundant ||
+        seen === undefined ||
+        seen === 0 ||
+        seen === token
+      ) {
+        retained.add(memberId);
+      }
+      if (seen === undefined) seenByMember.set(memberId, 0);
+      else if (seen === 0) seenByMember.set(memberId, token);
+    }
+    return retained;
   }
 
   /** Timeline limit of a `/sync` filter, 10 like a homeserver without one. */
@@ -884,11 +940,12 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     };
   }
 
-  function syncResponse(params: URLSearchParams): MockResponse {
+  function syncResponse(request: MockRequest, params: URLSearchParams): MockResponse {
     const since = params.has('since') ? Number(params.get('since')) : null;
     const filter = roomFilter(params.get('filter'));
     const limit = timelineLimit(filter);
     const lazyLoadMembers = filter.state?.lazy_load_members === true;
+    const includeRedundantMembers = filter.state?.include_redundant_members === true;
     const stateAfterField =
       params.get('use_state_after') === 'true'
         ? 'state_after'
@@ -928,38 +985,13 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
           ? Math.max(firstNew, room.events.length - limit)
           : room.events.length;
       const limited = joining ? from > 0 : hasNew && from > firstNew;
+      const timelineEvents = room.events.slice(from);
       const timeline: Record<string, unknown> = {
-        events: room.events.slice(from),
+        events: timelineEvents,
         limited,
         // Like real homeservers: always a token, also at the start of the room.
         prev_batch: `t${from}`,
       };
-      // On a first or limited answer: the state before the timeline.
-      const fullState = since === null || limited || joining;
-      const stateEvents = new Map<string, MockEvent>();
-      if (!stateAfterField && fullState) {
-        for (const event of room.events.slice(0, from)) {
-          if (isState(event)) stateEvents.set(`${event.type}|${event.state_key}`, event);
-        }
-      }
-
-      // MSC4222 state_after describes the end of the timeline. With lazy
-      // loading Tuwunel leaves a currently invited other member out of it;
-      // their invite can still be present in the timeline itself.
-      const stateAfterEvents = new Map<string, MockEvent>();
-      if (stateAfterField) {
-        const stateFrom = fullState ? 0 : hasNew ? firstNew : room.events.length;
-        for (const event of room.events.slice(stateFrom)) {
-          if (isState(event)) stateAfterEvents.set(`${event.type}|${event.state_key}`, event);
-        }
-      }
-      const visibleStateAfter = [...stateAfterEvents.values()].filter(
-        (event) =>
-          !lazyLoadMembers ||
-          event.type !== 'm.room.member' ||
-          event.state_key === userId ||
-          event.content.membership !== 'invite',
-      );
       const ephemeral: unknown[] = [];
       if (room.readUpTo && (since === null || room.readUpTo.at > since)) {
         ephemeral.push({
@@ -967,11 +999,72 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
           content: {[room.readUpTo.eventId]: {'m.read': {[userId]: {ts: clock}}}},
         });
       }
+
+      // Tuwunel witnesses the senders in this timeline (and receipts), not
+      // every member in the room. Initial sync resets this device's rows.
+      let witnessed: Set<string> | null = null;
+      if (lazyLoadMembers) {
+        if (since === null || since === 0) lazyLoadedMembers.delete(lazyScope(request, room.id));
+        const candidates = new Set(timelineEvents.map((event) => event.sender));
+        if (ephemeral.length > 0) candidates.add(userId);
+        witnessed = witnessMembers(
+          request,
+          room.id,
+          candidates,
+          since ?? 0,
+          includeRedundantMembers,
+        );
+      }
+      const retainedMembers = witnessed ?? new Set<string>();
+      const currentState = stateAt(room);
+
+      // On a first or limited answer: the state before the timeline.
+      const fullState = since === null || limited || joining;
+      const stateEvents = new Map<string, MockEvent>();
+      if (!stateAfterField && fullState) {
+        for (const event of room.events.slice(0, from)) {
+          if (isState(event)) stateEvents.set(stateKey(event.type, event.state_key), event);
+        }
+      }
+
+      // MSC4222 state_after describes the end of the timeline. A full lazy
+      // state contains only its non-member events, our own membership and the
+      // witnessed members. An incremental MSC4222 delta also keeps changed
+      // members which the witness will not add again.
+      const stateAfterEvents = new Map<string, MockEvent>();
+      if (stateAfterField) {
+        const stateFrom = fullState ? 0 : hasNew ? firstNew : room.events.length;
+        for (const event of room.events.slice(stateFrom)) {
+          if (isState(event)) stateAfterEvents.set(stateKey(event.type, event.state_key), event);
+        }
+      }
+      const visibleState = (candidates: Map<string, MockEvent>, after: boolean) => {
+        const visible = new Map<string, MockEvent>();
+        for (const [key, event] of candidates) {
+          const memberId = event.type === 'm.room.member' ? event.state_key : undefined;
+          if (
+            !lazyLoadMembers ||
+            memberId === undefined ||
+            memberId === userId ||
+            (after && !fullState && !retainedMembers.has(memberId))
+          ) {
+            visible.set(key, event);
+          }
+        }
+        for (const memberId of retainedMembers) {
+          if (memberId === userId) continue;
+          const key = stateKey('m.room.member', memberId);
+          const event = currentState.get(key);
+          if (event && !visible.has(key)) visible.set(key, event);
+        }
+        return [...visible.values()];
+      };
+      const visibleStateAfter = visibleState(stateAfterEvents, stateAfterField !== null);
       join[room.id] = {
         timeline,
         ...(stateAfterField
           ? {[stateAfterField]: {events: visibleStateAfter}}
-          : {state: {events: [...stateEvents.values()]}}),
+          : {state: {events: visibleState(stateEvents, false)}}),
         ephemeral: {events: ephemeral},
         account_data: {events: []},
         unread_notifications: {notification_count: room.unread, highlight_count: 0},
@@ -1001,7 +1094,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     });
   }
 
-  function messages(room: MockRoom, params: URLSearchParams): MockResponse {
+  function messages(room: MockRoom, request: MockRequest, params: URLSearchParams): MockResponse {
     if (params.get('dir') !== 'b') return matrixError(400, 'M_INVALID_PARAM', 'Only dir=b');
     const from = Number((params.get('from') ?? '').replace(/^t/, ''));
     const limit = Number(params.get('limit') ?? 10);
@@ -1010,9 +1103,33 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
     const start = Math.max(0, from - limit);
     const chunk = room.events.slice(start, from).reverse();
+    const filter = messageFilter(params.get('filter'));
+    let state: MockEvent[] = [];
+    if (filter.lazy_load_members === true) {
+      const candidates = new Set(chunk.map((event) => event.sender));
+      if (room.readUpTo && chunk.some((event) => event.event_id === room.readUpTo?.eventId)) {
+        candidates.add(userId);
+      }
+      const witnessed = witnessMembers(
+        request,
+        room.id,
+        candidates,
+        from,
+        filter.include_redundant_members === true,
+      );
+      const currentState = stateAt(room);
+      state = [...witnessed].sort().flatMap((memberId) => {
+        const event = currentState.get(stateKey('m.room.member', memberId));
+        return event ? [event] : [];
+      });
+    }
+    // Unlike sync events, Tuwunel's room-format events name their room. The
+    // SDK requires it when it applies the member events to a RoomState.
+    const inRoom = (event: MockEvent) => ({...event, room_id: room.id});
     return json(200, {
       start: `t${from}`,
-      chunk,
+      chunk: chunk.map(inRoom),
+      state: state.map(inRoom),
       // No `end`: the start of the room is reached.
       ...(start > 0 ? {end: `t${start}`} : {}),
     });
@@ -1287,7 +1404,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         ? matrixError(404, 'M_NOT_FOUND', 'Profile was not found')
         : json(200, {displayname: displayName});
     }
-    if (method === 'GET' && rest === '/sync') return syncResponse(url.searchParams);
+    if (method === 'GET' && rest === '/sync') return syncResponse(request, url.searchParams);
     if (method === 'GET' && rest === '/pushrules/') {
       return json(200, {global: {override: [], content: [], room: [], sender: [], underride: []}});
     }
@@ -1430,7 +1547,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         return json(200, {event_id: event.event_id});
       }
     }
-    if (method === 'GET' && action === 'messages') return messages(room, url.searchParams);
+    if (method === 'GET' && action === 'messages') {
+      return messages(room, request, url.searchParams);
+    }
     if (method === 'GET' && action === 'members') {
       // Current member state, optionally at the numeric next_batch token the
       // SDK passes as `at`, with both filters supported by Tuwunel.
