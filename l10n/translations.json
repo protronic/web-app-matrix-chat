@@ -94,6 +94,24 @@
     "You are not in any room yet.": "Du bist noch in keinem Raum.",
     "You are not in any room yet. Invitations to rooms will show up here.": "Du bist noch in keinem Raum. Einladungen in Räume erscheinen hier.",
     "You: %{text}": "Du: %{text}",
-    "edited": "bearbeitet"
+    "edited": "bearbeitet",
+    "Setting up the chat …": "Der Chat wird eingerichtet …",
+    "The room is created and all space members are invited.": "Der Raum wird erstellt und alle Mitglieder des Space werden eingeladen.",
+    "The space members could not be read.": "Die Mitglieder des Space konnten nicht gelesen werden.",
+    "The chat was not set up. Please try again.": "Der Chat wurde nicht eingerichtet. Bitte erneut versuchen.",
+    "The chat could not be set up.": "Der Chat konnte nicht eingerichtet werden.",
+    "Please try again.": "Bitte erneut versuchen.",
+    "Checking the space members …": "Die Mitglieder des Space werden geprüft …",
+    "No chat room yet": "Noch kein Chat-Raum",
+    "Set up a chat for this space. All members will be invited and managers will become moderators.": "Richte einen Chat für diesen Space ein. Alle Mitglieder werden eingeladen und Verwalter werden Moderatoren.",
+    "Set up chat": "Chat einrichten",
+    "A space manager can set up the chat.": "Ein Verwalter des Space kann den Chat einrichten.",
+    "The invitation could not be accepted.": "Die Einladung konnte nicht angenommen werden.",
+    "Joining the chat …": "Dem Chat wird beigetreten …",
+    "The invitation is being accepted.": "Die Einladung wird angenommen.",
+    "No access to this chat": "Kein Zugang zu diesem Chat",
+    "Another member of the space must open this tab so that you are invited.": "Ein anderes Mitglied des Space muss diesen Tab öffnen, damit du eingeladen wirst.",
+    "The space members could not be read. The chat is unchanged; you can still use it.": "Die Mitglieder des Space konnten nicht gelesen werden. Der Chat bleibt unverändert; du kannst ihn weiter benutzen.",
+    "Some chat changes could not be applied. The chat is still available.": "Einige Änderungen am Chat konnten nicht übernommen werden. Der Chat ist weiter verfügbar."
   }
 }

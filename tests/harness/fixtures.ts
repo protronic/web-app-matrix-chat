@@ -1,5 +1,6 @@
 import {test as base, expect, type Page} from '@playwright/test';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
+import {createMockSpaceDirectory, type MockSpaceDirectory} from '../mocks/spaceDirectory';
 import {createMockUserDirectory, type MockUserDirectory} from '../mocks/userDirectory';
 
 /** Address of the mocked homeserver; no such server exists. */
@@ -16,6 +17,8 @@ type HarnessFixtures = {
   homeserver: MockHomeserver;
   /** Mocked Graph user directory at the harness origin, for tests that ask for it. */
   directory: MockUserDirectory;
+  /** Mocked space permissions, groups and user lookups at the harness origin. */
+  spaces: MockSpaceDirectory;
   /** Console errors and uncaught errors of the page. */
   pageErrors: string[];
 };
@@ -82,6 +85,25 @@ export const test = base.extend<HarnessFixtures>({
       await route.fulfill(response).catch(() => {});
     });
     await use(directory);
+  },
+  // Registered after `directory`: individual space users are answered here,
+  // while the collection `/graph/v1.0/users` falls through to the search mock.
+  spaces: async (
+    {context, baseURL, directory: _directory, externalRequests: _externalRequests},
+    use,
+  ) => {
+    const spaces = createMockSpaceDirectory();
+    const harnessOrigin = new URL(baseURL).origin;
+    await context.route('**/graph/**', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== harnessOrigin || url.pathname === '/graph/v1.0/users') {
+        return route.fallback();
+      }
+      const response = spaces.respond({method: request.method(), url: request.url()});
+      await route.fulfill(response).catch(() => {});
+    });
+    await use(spaces);
   },
   pageErrors: [
     async ({page}, use) => {

@@ -1,12 +1,15 @@
 import {
   type ApplicationInformation,
   type AppMenuItemExtension,
+  type Extension,
+  type SidebarPanelExtension,
   defineWebApplication,
   useCapabilityStore,
   useClientService,
+  useConfigStore,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
-import {computed, watch} from 'vue';
+import {computed, defineAsyncComponent, markRaw, watch} from 'vue';
 import type {RouteRecordRaw} from 'vue-router';
 import {useGettext} from 'vue3-gettext';
 import translations from '../l10n/translations.json';
@@ -14,7 +17,11 @@ import {appId, appPath, chatRouteName} from './app';
 import {browserDeps} from './auth/browser';
 import {followOwner} from './auth/session';
 import {parseChatConfig} from './config';
+import {graphSpaceDirectory, type GraphGet} from './space/graphDirectory';
 import {graphUserSearch} from './ui/userSearch';
+import {panelSpace, type SpacePanelItem} from './ui/spacePanel';
+
+const SpaceChatPanel = defineAsyncComponent(() => import('./components/SpaceChatPanel.vue'));
 
 /**
  * Address of the static return page of the sign-in (`public/signin-callback.html`),
@@ -31,6 +38,15 @@ export default defineWebApplication({
     const userStore = useUserStore();
     const clientService = useClientService();
     const capabilityStore = useCapabilityStore();
+    const configStore = useConfigStore();
+    const graphGet: GraphGet = async (path, options) => {
+      const {data} = await clientService.httpAuthenticated.get<unknown>(
+        new URL(path, configStore.serverUrl).href,
+        {signal: options?.signal},
+      );
+      return data;
+    };
+    const spaceDirectory = graphSpaceDirectory(graphGet);
     // Resolve the authenticated Graph client when a search runs, not during setup.
     const searchUsers = graphUserSearch((options, requestOptions) =>
       clientService.graphAuthenticated.users.listUsers(options, requestOptions),
@@ -78,18 +94,37 @@ export default defineWebApplication({
       },
     ];
 
-    // Entry in the app menu (the app switcher in the top bar).
-    const extensions = computed<AppMenuItemExtension[]>(() => {
+    // Entries in the app menu and in the files sidebar of a project space.
+    const extensions = computed<Extension[]>(() => {
       if (!userStore.user) return [];
-      return [
-        {
-          id: `app.${appId}.menuItem`,
-          type: 'appMenuItem',
-          label: () => $gettext('Chat'),
-          icon: appInfo.icon,
-          path: appPath,
+      const menuItem: AppMenuItemExtension = {
+        id: `app.${appId}.menuItem`,
+        type: 'appMenuItem',
+        label: () => $gettext('Chat'),
+        icon: appInfo.icon,
+        path: appPath,
+      };
+      const sidebarPanel = {
+        id: `app.${appId}.spaceChatPanel`,
+        type: 'sidebarPanel',
+        extensionPointIds: ['global.files.sidebar'],
+        panel: {
+          name: 'chat',
+          icon: 'chat-1',
+          title: () => $gettext('Chat'),
+          // OpenCloud does not load this component on pages without the panel.
+          component: markRaw(SpaceChatPanel),
+          componentAttrs: (context) => ({
+            config,
+            redirectUri,
+            userId: userStore.user?.id,
+            space: panelSpace(context),
+            directory: spaceDirectory,
+          }),
+          isVisible: (context) => panelSpace(context) !== null,
         },
-      ];
+      } as SidebarPanelExtension<SpacePanelItem, SpacePanelItem, SpacePanelItem>;
+      return [menuItem, sidebarPanel];
     });
 
     return {

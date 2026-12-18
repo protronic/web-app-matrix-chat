@@ -1,10 +1,10 @@
 // Checks the build in dist/web (run by `pnpm run build`):
-// - matrix-js-sdk is in a chunk of its own that is only loaded with `import()`,
-//   and only from the chat view, so the code OpenCloud loads with every page stays small;
+// - matrix-js-sdk is in a chunk of its own that is only loaded with `import()`
+//   from lazy chat chunks, never from the initial OpenCloud page;
 // - there is no WebAssembly and no encryption code of the SDK (the rooms are not
 //   encrypted, the server refuses encryption).
 import {readdirSync, readFileSync, statSync} from 'node:fs';
-import {join, relative} from 'node:path';
+import {dirname, join, relative, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const dist = fileURLToPath(new URL('../dist/web', import.meta.url));
@@ -26,6 +26,24 @@ for (const file of files) {
 const scripts = files
   .filter((file) => /\.m?js$/.test(file))
   .map((file) => ({file, base: file.split('/').pop(), source: readFileSync(file, 'utf8')}));
+const scriptsByFile = new Map(scripts.map((script) => [script.file, script]));
+
+/** Files evaluated by the entrypoint before any lazy view is opened. */
+function initialScripts() {
+  const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
+  const initial = new Set();
+  const visit = (file) => {
+    if (initial.has(file)) return;
+    const script = scriptsByFile.get(file);
+    if (!script) return;
+    initial.add(file);
+    const imports = script.source.matchAll(/(?:\bfrom\s*|\bimport\s*)[`'"]([^`'"]+\.mjs)[`'"]/g);
+    for (const match of imports) visit(resolve(dirname(file), match[1]));
+  };
+  visit(resolve(dist, manifest.entrypoint));
+  return initial;
+}
+const initial = initialScripts();
 
 for (const {file, source} of scripts) {
   for (const marker of cryptoMarkers) {
@@ -39,13 +57,14 @@ if (sdkChunks.length !== 1) {
 }
 
 for (const sdk of sdkChunks) {
-  for (const {file, base, source} of scripts) {
+  for (const {file, source} of scripts) {
     if (file === sdk.file || !source.includes(sdk.base)) continue;
-    // Only the chat view may know the chunk, and only for `import()` (and its preload list).
+    // A shared chunk of the lazy chat view and panel may hold the client. It must
+    // still load the SDK with import(), and no initial chunk may refer to it.
     const escaped = sdk.base.replaceAll('.', '\\.');
-    const staticImport = new RegExp(`(?:from|import)\\s*[\`'"][^\`'"]*${escaped}[\`'"]`);
+    const staticImport = new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*)[\`'"][^\`'"]*${escaped}[\`'"]`);
     const dynamicOnly = !staticImport.test(source) && source.includes(`import(\`./${sdk.base}\`)`);
-    if (!/^ChatView-/.test(base)) problems.push(`${name(file)}: refers to ${sdk.base}`);
+    if (initial.has(file)) problems.push(`${name(file)}: initial chunk refers to ${sdk.base}`);
     else if (!dynamicOnly) problems.push(`${name(file)}: loads ${sdk.base} not only with import()`);
   }
 }
@@ -65,5 +84,5 @@ if (problems.length > 0) {
 const sdk = sdkChunks[0];
 console.log(
   `Build checked: no WebAssembly, no encryption code; matrix-js-sdk in ${name(sdk.file)} ` +
-    `(${statSync(sdk.file).size} bytes), loaded with import() from the chat view only.`,
+    `(${statSync(sdk.file).size} bytes), loaded with import() from lazy chat chunks only.`,
 );

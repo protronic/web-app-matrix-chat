@@ -115,6 +115,26 @@ export type Timeline = {
   peerWithoutAccount: boolean;
 };
 
+export type SpaceRoomMember = {
+  userId: string;
+  membership: 'join' | 'invite';
+  powerLevel: number;
+};
+
+/** What the reconciliation needs to know about a room the user has joined. */
+export type SpaceRoomSnapshot = {
+  roomId: string;
+  /** Content of `m.room.name`, not the computed display name; empty if there is none. */
+  name: string;
+  ownUserId: string;
+  /** Infinite for a creator of a room with privileged-creator semantics (version 12+). */
+  ownPowerLevel: number;
+  /** Joined and invited members, including the own user, sorted by user id. */
+  members: SpaceRoomMember[];
+  /** Levels needed for each action, including the defaults of the Matrix spec. */
+  required: {invite: number; kick: number; name: number; powerLevels: number};
+};
+
 export type ChatState = {
   connection: ConnectionState;
   /** Joined chat rooms, latest activity first. Spaces are not among them. */

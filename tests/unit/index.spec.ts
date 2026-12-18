@@ -1,19 +1,32 @@
-import type {AppMenuItemExtension} from '@opencloud-eu/web-pkg';
+import type {
+  AppMenuItemExtension,
+  Extension,
+  SidebarPanelExtension,
+} from '@opencloud-eu/web-pkg';
 import {describe, expect, it, vi} from 'vitest';
 import {unref} from 'vue';
 import type {RouteRecordRaw} from 'vue-router';
+import type {SpacePanelItem} from '../../src/ui/spacePanel';
 import type {UserSearchFn} from '../../src/ui/userSearch';
 
 const userStore: {user: {id: string} | null} = {user: {id: 'alice'}};
 const listUsers = vi.fn(async (_options?: unknown, _requestOptions?: unknown) => []);
-const clientService = {graphAuthenticated: {users: {listUsers}}};
+const httpGet = vi.fn(async (_url: string, _options?: unknown) => ({
+  data: {'@libre.graph.permissions.roles.allowedValues': [], value: []},
+}));
+const clientService = {
+  graphAuthenticated: {users: {listUsers}},
+  httpAuthenticated: {get: httpGet},
+};
 const capabilityStore = {sharingSearchMinLength: 4};
+const configStore = {serverUrl: 'https://cloud.example.org/'};
 
 vi.mock('@opencloud-eu/web-pkg', () => ({
   defineWebApplication: (app: unknown) => app,
   useUserStore: () => userStore,
   useClientService: () => clientService,
   useCapabilityStore: () => capabilityStore,
+  useConfigStore: () => configStore,
 }));
 vi.mock('vue3-gettext', () => ({
   useGettext: () => ({$gettext: (msgid: string) => msgid}),
@@ -29,9 +42,19 @@ const viewProps = (routes: unknown, params: Record<string, string> = {}) =>
     }) => Record<string, unknown>
   )({params});
 
-describe('app definition', () => {
-  const setup = () => app.setup({applicationConfig: {}});
+const setup = () => app.setup({applicationConfig: {}});
+const extensions = (result: ReturnType<typeof setup>) => unref(result.extensions) as Extension[];
+const menuItems = (result: ReturnType<typeof setup>) =>
+  extensions(result).filter((extension) => extension.type === 'appMenuItem') as AppMenuItemExtension[];
+const sidebarPanel = (result: ReturnType<typeof setup>) =>
+  extensions(result).find((extension) => extension.type === 'sidebarPanel') as
+    | SidebarPanelExtension<SpacePanelItem, SpacePanelItem, SpacePanelItem>
+    | undefined;
 
+const project = {id: 'storage$ABC-123', name: 'Project', driveType: 'project'};
+const file = {id: 'storage$ABC-123!file', name: 'File.txt', type: 'file'};
+
+describe('app definition', () => {
   it('registers the app as matrix-chat', () => {
     expect(setup().appInfo).toMatchObject({id: 'matrix-chat', name: 'Chat'});
   });
@@ -88,15 +111,64 @@ describe('app definition', () => {
 
   it('adds the entry "Chat" to the app menu for a signed-in user', () => {
     userStore.user = {id: 'alice'};
-    const items = unref(setup().extensions) as AppMenuItemExtension[];
+    const items = menuItems(setup());
     expect(items).toHaveLength(1);
     expect(items[0]).toMatchObject({type: 'appMenuItem', path: '/matrix-chat'});
     expect(items[0].label()).toBe('Chat');
   });
 
-  it('has no app menu entry without a user', () => {
+  it('has no extensions without a user', () => {
     userStore.user = null;
-    expect(unref(setup().extensions)).toEqual([]);
+    expect(extensions(setup())).toEqual([]);
+  });
+
+  it('registers a lazy chat sidebar panel for one selected resource in a project space', () => {
+    userStore.user = {id: 'alice'};
+    const result = app.setup({
+      applicationConfig: {homeserverUrl: 'https://matrix.example.org'},
+    });
+    const extension = sidebarPanel(result);
+    expect(extension).toMatchObject({
+      id: 'app.matrix-chat.spaceChatPanel',
+      type: 'sidebarPanel',
+      extensionPointIds: ['global.files.sidebar'],
+      panel: {name: 'chat', icon: 'chat-1'},
+    });
+    expect(extension?.panel.title({items: [file]})).toBe('Chat');
+    expect(extension?.panel.component).toBeDefined();
+
+    const context = {root: project, items: [file]};
+    expect(extension?.panel.isVisible(context)).toBe(true);
+    expect(extension?.panel.componentAttrs?.(context)).toMatchObject({
+      config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
+      userId: 'alice',
+      space: {id: project.id, name: project.name},
+      directory: expect.any(Object),
+    });
+  });
+
+  it('hides the panel for other drives and for no or multiple selections', () => {
+    userStore.user = {id: 'alice'};
+    const panel = sidebarPanel(setup())?.panel;
+    expect(panel?.isVisible({root: {...project, driveType: 'personal'}, items: [file]})).toBe(false);
+    expect(panel?.isVisible({root: {...project, driveType: 'share'}, items: [file]})).toBe(false);
+    expect(panel?.isVisible({root: {...project, driveType: 'mountpoint'}, items: [file]})).toBe(false);
+    expect(panel?.isVisible({root: project, items: []})).toBe(false);
+    expect(panel?.isVisible({root: project, items: [file, file]})).toBe(false);
+    expect(panel?.isVisible({root: project, items: [project]})).toBe(true);
+  });
+
+  it('wires the panel directory to authenticated Graph GETs with the abort signal', async () => {
+    userStore.user = {id: 'alice'};
+    httpGet.mockClear();
+    const panel = sidebarPanel(setup())?.panel;
+    const attrs = panel?.componentAttrs?.({root: project, items: [file]});
+    const signal = new AbortController().signal;
+    await attrs?.directory.listPermissions(project.id, {signal});
+    expect(httpGet).toHaveBeenCalledWith(
+      `https://cloud.example.org/graph/v1beta1/drives/${encodeURIComponent(project.id)}/root/permissions`,
+      {signal},
+    );
   });
 
   it('passes its translations to OpenCloud Web', () => {

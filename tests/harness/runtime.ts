@@ -4,6 +4,7 @@ import {createRouter, createWebHashHistory, RouterView} from 'vue-router';
 import {createGettext} from 'vue3-gettext';
 import translations from '../../l10n/translations.json';
 import {parseChatConfig} from '../../src/config';
+import {graphSpaceDirectory} from '../../src/space/graphDirectory';
 import {graphUserSearch} from '../../src/ui/userSearch';
 import {themes} from './themes';
 
@@ -25,6 +26,11 @@ export type HarnessOptions = {
   searchMinLength?: number;
   /** Theme of OpenCloud (`?theme=dark`), the light one by default. */
   theme: keyof typeof themes;
+  /** Show the project-space sidebar panel instead of the full chat (`?panel=space`). */
+  panel: boolean;
+  /** Space passed to the panel (`?spaceId=…&spaceName=…`). */
+  spaceId: string;
+  spaceName: string;
 };
 
 export function readHarnessOptions(search: string): HarnessOptions {
@@ -42,6 +48,9 @@ export function readHarnessOptions(search: string): HarnessOptions {
     searchMinLength:
       Number.isInteger(parsedMinLength) && parsedMinLength > 0 ? parsedMinLength : undefined,
     theme: params.get('theme') === 'dark' ? 'dark' : 'light',
+    panel: params.get('panel') === 'space',
+    spaceId: params.get('spaceId') ?? 'storage$ABC-123',
+    spaceName: params.get('spaceName') ?? 'Project',
   };
 }
 
@@ -79,6 +88,15 @@ export function mountInRuntime(view: Component, options: HarnessOptions, target:
     };
     return payload.value ?? [];
   });
+  // The space panel uses the same Graph adapter as OpenCloud, against this origin.
+  const spaceDirectory = graphSpaceDirectory(async (path, requestOptions) => {
+    const response = await fetch(new URL(path, window.location.origin).href, {
+      headers: {Accept: 'application/json'},
+      signal: requestOptions?.signal,
+    });
+    if (!response.ok) throw new Error(`The space directory answered with ${response.status}`);
+    return (await response.json()) as unknown;
+  });
   const router = createRouter({
     history: createWebHashHistory(),
     routes: [
@@ -90,9 +108,16 @@ export function mountInRuntime(view: Component, options: HarnessOptions, target:
           config,
           redirectUri,
           userId: options.userId,
-          roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
-          searchUsers,
-          searchMinLength: options.searchMinLength,
+          ...(options.panel
+            ? {
+                space: {id: options.spaceId, name: options.spaceName},
+                directory: spaceDirectory,
+              }
+            : {
+                roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
+                searchUsers,
+                searchMinLength: options.searchMinLength,
+              }),
         }),
       },
     ],

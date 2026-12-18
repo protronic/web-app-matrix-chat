@@ -9,8 +9,9 @@ import {createHash} from 'node:crypto';
  *
  * For the chat it also answers the part of the client-server API that
  * matrix-js-sdk uses: `/sync` (as long poll), history, sending, read markers,
- * joining and leaving, authenticated media. Tests fill it with `addRoom`,
- * `addEvent` and `addInvite`.
+ * joining and leaving, aliases, membership/state moderation and authenticated
+ * media. Tests fill it with `addRoom`, `addEvent` and `addInvite`, and inspect
+ * the result with `roomState` and `members`.
  *
  * Unit tests use it as `fetch`, the harness answers the requests of the
  * browser with it.
@@ -72,6 +73,8 @@ export type MockEventInput = {
 export type MockMemberInput = {
   /** Defaults to `join`. */
   membership?: 'join' | 'invite' | 'leave';
+  /** Shorthand for an entry in the room's power-levels `users` map. */
+  powerLevel?: number;
   /** Omit it to model a member without a display name. */
   displayName?: string;
   /** Sets `is_direct` on this member event. */
@@ -83,6 +86,16 @@ export type MockMemberInput = {
 export type MockRoomInput = {
   id: string;
   name?: string;
+  /** Full room alias, or a localpart which is completed with the server name. */
+  alias?: string;
+  /** Defaults to the first listed member, or the signed-in user without members. */
+  creator?: string;
+  /** Defaults to 11 for fixtures; createRoom defaults to Tuwunel's version 12. */
+  roomVersion?: string;
+  /** Additional privileged creators (room version 12). */
+  additionalCreators?: string[];
+  /** Complete or partial content of `m.room.power_levels`. */
+  powerLevels?: Record<string, unknown>;
   /** A space (`m.room.create` with the type `m.space`). */
   space?: boolean;
   /**
@@ -96,8 +109,18 @@ export type MockRoomInput = {
   unread?: number;
 };
 
+/** Current member state returned by the `members(roomId)` test helper. */
+export type MockRoomMember = {
+  userId: string;
+  membership: 'join' | 'invite' | 'leave' | 'ban' | 'knock';
+  powerLevel: number;
+  displayName?: string;
+};
+
 type MockRoom = {
   id: string;
+  /** Full alias in the directory, if any. */
+  alias: string | null;
   membership: 'join' | 'invite' | 'leave';
   /** All events, oldest first; the position is the pagination token. */
   events: MockEvent[];
@@ -132,6 +155,17 @@ const deviceScopes = ['urn:matrix:client:device:', 'urn:matrix:org.matrix.msc296
 const apiScopes = ['urn:matrix:client:api:', 'urn:matrix:org.matrix.msc2967.client:api:'];
 
 const sha256Base64Url = (text: string) => createHash('sha256').update(text).digest('base64url');
+const preHydraRoomVersions = new Set(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function integerOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : fallback;
+}
 
 function isLoopback(url: URL): boolean {
   return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
@@ -140,7 +174,11 @@ function isLoopback(url: URL): boolean {
 export function createMockHomeserver(options: MockHomeserverOptions) {
   const baseUrl = options.baseUrl;
   const userId = options.userId ?? '@alice:matrix.example.org';
+  const separator = userId.indexOf(':');
+  const serverName = separator === -1 ? new URL(baseUrl).host : userId.slice(separator + 1);
   const oidc = `${baseUrl}/_tuwunel/oidc`;
+  const fullAlias = (alias: string) =>
+    alias.startsWith('#') ? alias : `#${alias}:${serverName}`;
 
   const clients = new Map<string, {redirectUris: string[]}>();
   const codes = new Map<string, Code>();
@@ -420,8 +458,10 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
 
   /** Adds a room the user has joined. */
   function addRoom(input: MockRoomInput): MockRoom {
+    const alias = input.alias ? fullAlias(input.alias) : null;
     const room: MockRoom = {
       id: input.id,
+      alias,
       membership: 'join',
       events: [],
       streamPositions: [],
@@ -431,21 +471,28 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       changedAt: 0,
     };
     rooms.set(room.id, room);
-    const creator = Object.keys(input.members ?? {})[0] ?? userId;
+    const creator = input.creator ?? Object.keys(input.members ?? {})[0] ?? userId;
+    const additionalCreators = input.additionalCreators ?? [];
     append(room, {
       type: 'm.room.create',
       sender: creator,
       state_key: '',
-      content: {room_version: '11', ...(input.space ? {type: 'm.space'} : {})},
+      content: {
+        room_version: input.roomVersion ?? '11',
+        ...(input.space ? {type: 'm.space'} : {}),
+        ...(additionalCreators.length > 0 ? {additional_creators: additionalCreators} : {}),
+      },
     });
     const members: Record<string, string | MockMemberInput> = {
       [userId]: userId.slice(1).split(':')[0],
       ...input.members,
     };
+    const memberLevels: Record<string, number> = {};
     for (const [member, inputMember] of Object.entries(members)) {
       const details: MockMemberInput =
         typeof inputMember === 'string' ? {displayName: inputMember} : inputMember;
       const membership = details.membership ?? 'join';
+      if (details.powerLevel !== undefined) memberLevels[member] = details.powerLevel;
       append(room, {
         type: 'm.room.member',
         sender: details.sender ?? (membership === 'invite' ? userId : member),
@@ -457,12 +504,33 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         },
       });
     }
+    const powerLevels = asRecord(input.powerLevels);
+    const users = {...memberLevels, ...asRecord(powerLevels.users)};
+    if (input.powerLevels !== undefined || Object.keys(memberLevels).length > 0) {
+      append(room, {
+        type: 'm.room.power_levels',
+        sender: creator,
+        state_key: '',
+        content: {
+          ...powerLevels,
+          ...(Object.keys(users).length > 0 || powerLevels.users !== undefined ? {users} : {}),
+        },
+      });
+    }
     if (input.name !== undefined) {
       append(room, {
         type: 'm.room.name',
         sender: creator,
         state_key: '',
         content: {name: input.name},
+      });
+    }
+    if (alias) {
+      append(room, {
+        type: 'm.room.canonical_alias',
+        sender: creator,
+        state_key: '',
+        content: {alias, alt_aliases: []},
       });
     }
     for (const event of input.events ?? []) append(room, event);
@@ -506,17 +574,28 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     inviter: string;
     inviterName?: string;
     space?: boolean;
+    /** Full room alias, or a localpart which is completed with the server name. */
+    alias?: string;
+    roomVersion?: string;
+    additionalCreators?: string[];
+    powerLevels?: Record<string, unknown>;
     /** Marks the signed-in user's invite event as a direct message. */
     direct?: boolean;
     /** Events before the invitation, oldest first; they become visible after joining. */
     events?: MockEventInput[];
   }): void {
+    const alias = input.alias ? fullAlias(input.alias) : null;
+    const additionalCreators = input.additionalCreators ?? [];
     const inviteState: MockRoom['inviteState'] = [
       {
         type: 'm.room.create',
         sender: input.inviter,
         state_key: '',
-        content: {room_version: '11', ...(input.space ? {type: 'm.space'} : {})},
+        content: {
+          room_version: input.roomVersion ?? '11',
+          ...(input.space ? {type: 'm.space'} : {}),
+          ...(additionalCreators.length > 0 ? {additional_creators: additionalCreators} : {}),
+        },
       },
       {
         type: 'm.room.member',
@@ -531,6 +610,22 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         content: {membership: 'invite', ...(input.direct ? {is_direct: true} : {})},
       },
     ];
+    if (input.powerLevels !== undefined) {
+      inviteState.push({
+        type: 'm.room.power_levels',
+        sender: input.inviter,
+        state_key: '',
+        content: input.powerLevels,
+      });
+    }
+    if (alias) {
+      inviteState.push({
+        type: 'm.room.canonical_alias',
+        sender: input.inviter,
+        state_key: '',
+        content: {alias, alt_aliases: []},
+      });
+    }
     if (input.name !== undefined) {
       inviteState.push({
         type: 'm.room.name',
@@ -541,6 +636,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
     const room: MockRoom = {
       id: input.id,
+      alias,
       membership: 'invite',
       events: [],
       streamPositions: [],
@@ -577,6 +673,171 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   }
 
   const isState = (event: MockEvent) => event.state_key !== undefined;
+  const stateKey = (type: string, key: unknown) => `${type}|${typeof key === 'string' ? key : ''}`;
+
+  type StateMap = Map<string, MockEvent>;
+  type MockPowerLevels = {
+    content: Record<string, unknown>;
+    hasEvent: boolean;
+    creators: Set<string>;
+    privilegedCreators: boolean;
+  };
+
+  function stateAt(room: MockRoom, atStream: number | null = null): StateMap {
+    const current: StateMap = new Map();
+    for (let index = 0; index < room.events.length; index++) {
+      const event = room.events[index];
+      if (atStream !== null && room.streamPositions[index] > atStream) continue;
+      if (isState(event)) current.set(stateKey(event.type, event.state_key), event);
+    }
+    return current;
+  }
+
+  function roomById(roomId: string): MockRoom {
+    const room = rooms.get(roomId);
+    if (!room) throw new Error(`the mock has no room ${roomId}`);
+    return room;
+  }
+
+  /** Current state events, ordered by the position of their latest version. */
+  function roomState(roomId: string): MockEvent[] {
+    const room = roomById(roomId);
+    const current = stateAt(room);
+    return room.events.filter(
+      (event) => isState(event) && current.get(stateKey(event.type, event.state_key)) === event,
+    );
+  }
+
+  function powerLevelsAt(state: StateMap): MockPowerLevels {
+    const create = state.get(stateKey('m.room.create', ''));
+    const createContent = asRecord(create?.content);
+    const powerLevels = state.get(stateKey('m.room.power_levels', ''));
+    const version =
+      typeof createContent.room_version === 'string' ? createContent.room_version : '1';
+    const privilegedCreators = !preHydraRoomVersions.has(version);
+    const creators = new Set<string>();
+    if (create?.sender) creators.add(create.sender);
+    if (!privilegedCreators && typeof createContent.creator === 'string') {
+      creators.add(createContent.creator);
+    }
+    if (privilegedCreators && Array.isArray(createContent.additional_creators)) {
+      for (const creator of createContent.additional_creators) {
+        if (typeof creator === 'string') creators.add(creator);
+      }
+    }
+    return {
+      content: asRecord(powerLevels?.content),
+      hasEvent: powerLevels !== undefined,
+      creators,
+      privilegedCreators,
+    };
+  }
+
+  function powerLevelOf(powerLevels: MockPowerLevels, userId: string): number {
+    if (powerLevels.privilegedCreators && powerLevels.creators.has(userId)) return Infinity;
+    if (!powerLevels.hasEvent && powerLevels.creators.has(userId)) return 100;
+    const users = asRecord(powerLevels.content.users);
+    return integerOr(users[userId], integerOr(powerLevels.content.users_default, 0));
+  }
+
+  function requiredEventLevel(powerLevels: MockPowerLevels, eventType: string): number {
+    const events = asRecord(powerLevels.content.events);
+    return integerOr(
+      events[eventType],
+      integerOr(powerLevels.content.state_default, 50),
+    );
+  }
+
+  function powerLevelsChangeAllowed(
+    current: MockPowerLevels,
+    next: Record<string, unknown>,
+    senderLevel: number,
+  ): boolean {
+    const changed = (before: number, after: number) =>
+      before !== after && (before > senderLevel || after > senderLevel);
+    const fields: Record<string, number> = {
+      users_default: 0,
+      events_default: 0,
+      state_default: 50,
+      ban: 50,
+      redact: 50,
+      kick: 50,
+      invite: 0,
+    };
+    for (const [field, fallback] of Object.entries(fields)) {
+      if (
+        changed(
+          integerOr(current.content[field], fallback),
+          integerOr(next[field], fallback),
+        )
+      ) {
+        return false;
+      }
+    }
+
+    const currentUsers = asRecord(current.content.users);
+    const nextUsers = asRecord(next.users);
+    const currentDefault = integerOr(current.content.users_default, 0);
+    const nextDefault = integerOr(next.users_default, 0);
+    for (const userId of new Set([...Object.keys(currentUsers), ...Object.keys(nextUsers)])) {
+      if (
+        changed(
+          integerOr(currentUsers[userId], currentDefault),
+          integerOr(nextUsers[userId], nextDefault),
+        )
+      ) {
+        return false;
+      }
+    }
+
+    const currentEvents = asRecord(current.content.events);
+    const nextEvents = asRecord(next.events);
+    const currentStateDefault = integerOr(current.content.state_default, 50);
+    const nextStateDefault = integerOr(next.state_default, 50);
+    for (const eventType of new Set([
+      ...Object.keys(currentEvents),
+      ...Object.keys(nextEvents),
+    ])) {
+      if (
+        changed(
+          integerOr(currentEvents[eventType], currentStateDefault),
+          integerOr(nextEvents[eventType], nextStateDefault),
+        )
+      ) {
+        return false;
+      }
+    }
+    return !changed(
+      integerOr(asRecord(current.content.notifications).room, 50),
+      integerOr(asRecord(next.notifications).room, 50),
+    );
+  }
+
+  function membershipOf(room: MockRoom, userId: string, state = stateAt(room)): string | null {
+    const event = state.get(stateKey('m.room.member', userId));
+    return typeof event?.content.membership === 'string' ? event.content.membership : null;
+  }
+
+  /** Current members, including left members so kicks can be asserted. */
+  function memberStates(roomId: string): MockRoomMember[] {
+    const room = roomById(roomId);
+    const state = stateAt(room);
+    const powerLevels = powerLevelsAt(state);
+    const result: MockRoomMember[] = [];
+    for (const event of state.values()) {
+      if (event.type !== 'm.room.member' || typeof event.state_key !== 'string') continue;
+      const membership = event.content.membership;
+      if (typeof membership !== 'string') continue;
+      const displayName = event.content.displayname;
+      result.push({
+        userId: event.state_key,
+        membership: membership as MockRoomMember['membership'],
+        powerLevel: powerLevelOf(powerLevels, event.state_key),
+        ...(typeof displayName === 'string' ? {displayName} : {}),
+      });
+    }
+    return result.sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+  }
 
   type RoomFilter = {
     timeline?: {limit?: unknown};
@@ -774,36 +1035,189 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
   }
 
-  /**
-   * Creates a joined room with the requested invites. Like Tuwunel, unknown
-   * invitees do not make the request fail. Preset-specific power levels are
-   * outside this chat mock; the request body remains available in `requests`.
-   */
+  /** Creates a room with Tuwunel's version-12 and preset defaults. */
   function createRoom(request: MockRequest): MockResponse {
     const body = parseBody(request);
-    const separator = userId.indexOf(':');
-    const serverName = separator === -1 ? new URL(baseUrl).host : userId.slice(separator + 1);
+    const sender = deviceOf(request)?.userId ?? userId;
+    const roomVersion = typeof body.room_version === 'string' ? body.room_version : '12';
+    const privilegedCreators = !preHydraRoomVersions.has(roomVersion);
+    const preset =
+      typeof body.preset === 'string'
+        ? body.preset
+        : body.visibility === 'public'
+          ? 'public_chat'
+          : 'private_chat';
+    const invites = Array.isArray(body.invite)
+      ? body.invite.filter((invite): invite is string => typeof invite === 'string')
+      : [];
+
+    let alias: string | null = null;
+    if (body.room_alias_name !== undefined) {
+      const aliasName = body.room_alias_name;
+      if (
+        typeof aliasName !== 'string' ||
+        aliasName === '' ||
+        aliasName.includes(':') ||
+        /\s/.test(aliasName)
+      ) {
+        return matrixError(400, 'M_INVALID_PARAM', 'Invalid room alias name');
+      }
+      alias = `#${aliasName}:${serverName}`;
+      if ([...rooms.values()].some((room) => room.alias === alias)) {
+        return matrixError(400, 'M_ROOM_IN_USE', 'Room alias already exists');
+      }
+    }
+
+    const creationContent = asRecord(body.creation_content);
+    const additionalCreators: string[] = [];
+    if (privilegedCreators && Array.isArray(creationContent.additional_creators)) {
+      for (const creator of creationContent.additional_creators) {
+        if (typeof creator === 'string') additionalCreators.push(creator);
+      }
+    }
+    if (privilegedCreators && preset === 'trusted_private_chat') {
+      additionalCreators.push(...invites);
+    }
+
+    // Ruma's defaults plus the protective event levels added by Tuwunel.
+    const defaultEvents: Record<string, number> = {
+      'm.room.power_levels': 100,
+      'm.room.server_acl': 100,
+      'm.room.encryption': 100,
+      'm.room.history_visibility': 100,
+      'm.room.tombstone': privilegedCreators ? 150 : 100,
+      'org.matrix.msc3381.poll.response': 0,
+      'm.poll.response': 0,
+    };
+    if (preset === 'public_chat') {
+      Object.assign(defaultEvents, {
+        'm.call.invite': 50,
+        'm.call': 50,
+        'm.call.member': 50,
+        'org.matrix.msc3401.call': 50,
+        'org.matrix.msc3401.call.member': 50,
+      });
+    }
+    const defaultUsers: Record<string, number> = privilegedCreators ? {} : {[sender]: 100};
+    if (!privilegedCreators && preset === 'trusted_private_chat') {
+      for (const invite of invites) defaultUsers[invite] = 100;
+    }
+    const defaults: Record<string, unknown> = {
+      ban: 50,
+      events: defaultEvents,
+      events_default: 0,
+      invite: preset === 'public_chat' ? 50 : 0,
+      kick: 50,
+      redact: 50,
+      state_default: 50,
+      users: defaultUsers,
+      users_default: 0,
+      notifications: {room: 50},
+    };
+    // Deliberately shallow: an `events` or `users` override replaces the map.
+    const powerLevels = {...defaults, ...asRecord(body.power_level_content_override)};
+    if (privilegedCreators) {
+      const users = asRecord(powerLevels.users);
+      const creators = new Set([sender, ...additionalCreators]);
+      if ([...creators].some((creator) => Object.hasOwn(users, creator))) {
+        return matrixError(
+          400,
+          'M_INVALID_PARAM',
+          'creator user IDs are not allowed in the `users` field',
+        );
+      }
+    }
+
+    const initialState: MockEventInput[] = [];
+    if (body.initial_state !== undefined && !Array.isArray(body.initial_state)) {
+      return matrixError(400, 'M_INVALID_PARAM', 'initial_state must be an array');
+    }
+    for (const value of (body.initial_state as unknown[] | undefined) ?? []) {
+      const event = asRecord(value);
+      if (typeof event.type !== 'string') {
+        return matrixError(400, 'M_INVALID_PARAM', 'Invalid initial state event');
+      }
+      if (event.type === 'm.room.encryption') {
+        return matrixError(403, 'M_FORBIDDEN', 'Encryption is disabled on this homeserver');
+      }
+      const content = asRecord(event.content);
+      if (Object.keys(content).length === 0) continue;
+      initialState.push({
+        type: event.type,
+        sender,
+        state_key: typeof event.state_key === 'string' ? event.state_key : '',
+        content,
+      });
+    }
+    const hasInitial = (type: string) =>
+      initialState.some((event) => event.type === type && event.state_key === '');
+    const events: MockEventInput[] = [];
+    if (!hasInitial('m.room.join_rules')) {
+      events.push({
+        type: 'm.room.join_rules',
+        sender,
+        state_key: '',
+        content: {join_rule: preset === 'public_chat' ? 'public' : 'invite'},
+      });
+    }
+    if (!hasInitial('m.room.history_visibility')) {
+      events.push({
+        type: 'm.room.history_visibility',
+        sender,
+        state_key: '',
+        content: {history_visibility: 'shared'},
+      });
+    }
+    if (preset !== 'public_chat' && !hasInitial('m.room.guest_access')) {
+      events.push({
+        type: 'm.room.guest_access',
+        sender,
+        state_key: '',
+        content: {guest_access: 'can_join'},
+      });
+    }
+    events.push(...initialState);
+    if (body.name !== undefined) {
+      if (typeof body.name !== 'string') {
+        return matrixError(400, 'M_INVALID_PARAM', 'Invalid room name');
+      }
+      events.push({type: 'm.room.name', sender, state_key: '', content: {name: body.name}});
+    }
+    if (body.topic !== undefined) {
+      if (typeof body.topic !== 'string') {
+        return matrixError(400, 'M_INVALID_PARAM', 'Invalid room topic');
+      }
+      events.push({type: 'm.room.topic', sender, state_key: '', content: {topic: body.topic}});
+    }
+
     const roomId = `!room${++createdRoomCounter}:${serverName}`;
     const isDirect = body.is_direct === true;
     const members: Record<string, string | MockMemberInput> = {
-      [userId]: {
+      [sender]: {
         membership: 'join',
-        sender: userId,
+        sender,
         isDirect,
-        ...(accounts.has(userId) ? {displayName: accounts.get(userId)} : {}),
+        ...(accounts.has(sender) ? {displayName: accounts.get(sender)} : {}),
       },
     };
-    const invites = Array.isArray(body.invite) ? body.invite : [];
     for (const invite of invites) {
-      if (typeof invite !== 'string') continue;
       members[invite] = {
         membership: 'invite',
-        sender: userId,
+        sender,
         isDirect,
         ...(accounts.has(invite) ? {displayName: accounts.get(invite)} : {}),
       };
     }
-    addRoom({id: roomId, members});
+    addRoom({
+      id: roomId,
+      ...(alias ? {alias} : {}),
+      creator: sender,
+      roomVersion,
+      additionalCreators,
+      members,
+      powerLevels,
+      events,
+    });
     createdRooms.push(roomId);
     return json(200, {room_id: roomId});
   }
@@ -839,6 +1253,17 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       : path.slice('/_matrix/client/v1'.length);
     const segments = rest.split('/').slice(1).map(decodeURIComponent);
 
+    if (
+      method === 'GET' &&
+      segments[0] === 'directory' &&
+      segments[1] === 'room' &&
+      segments.length === 3
+    ) {
+      const room = [...rooms.values()].find((candidate) => candidate.alias === segments[2]);
+      return room
+        ? json(200, {room_id: room.id, servers: [serverName]})
+        : matrixError(404, 'M_NOT_FOUND', 'Room with alias not found');
+    }
     if (method === 'POST' && rest === '/createRoom') return createRoom(request);
     if (
       segments[0] === 'user' &&
@@ -912,6 +1337,99 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       return json(200, {});
     }
     if (room.membership !== 'join') return matrixError(403, 'M_FORBIDDEN', 'Not in the room');
+    const sender = deviceOf(request)?.userId ?? userId;
+    const state = stateAt(room);
+    const powerLevels = powerLevelsAt(state);
+    const senderLevel = powerLevelOf(powerLevels, sender);
+
+    if (method === 'POST' && action === 'invite') {
+      const target = parseBody(request).user_id;
+      if (typeof target !== 'string' || target === '') {
+        return matrixError(400, 'M_INVALID_PARAM', 'Invalid user id');
+      }
+      if (
+        membershipOf(room, sender, state) !== 'join' ||
+        senderLevel < integerOr(powerLevels.content.invite, 0)
+      ) {
+        return matrixError(403, 'M_FORBIDDEN', 'Not allowed to invite');
+      }
+      const displayName = accounts.get(target);
+      append(room, {
+        type: 'm.room.member',
+        sender,
+        state_key: target,
+        content: {
+          membership: 'invite',
+          ...(displayName !== undefined ? {displayname: displayName} : {}),
+        },
+      });
+      room.changedAt = stream;
+      changed();
+      return json(200, {});
+    }
+    if (method === 'POST' && action === 'kick') {
+      const target = parseBody(request).user_id;
+      if (typeof target !== 'string' || target === '') {
+        return matrixError(400, 'M_INVALID_PARAM', 'Invalid user id');
+      }
+      const targetMembership = membershipOf(room, target, state);
+      if (
+        membershipOf(room, sender, state) !== 'join' ||
+        senderLevel < integerOr(powerLevels.content.kick, 50) ||
+        (targetMembership !== 'join' && targetMembership !== 'invite') ||
+        senderLevel <= powerLevelOf(powerLevels, target)
+      ) {
+        return matrixError(403, 'M_FORBIDDEN', 'Not allowed to kick');
+      }
+      append(room, {
+        type: 'm.room.member',
+        sender,
+        state_key: target,
+        content: {membership: 'leave'},
+      });
+      if (target === userId) room.membership = 'leave';
+      room.changedAt = stream;
+      changed();
+      return json(200, {});
+    }
+    if (action === 'state' && typeof segments[3] === 'string') {
+      const eventType = segments[3];
+      const key = segments[4] ?? '';
+      if (method === 'GET') {
+        const event = state.get(stateKey(eventType, key));
+        return event
+          ? json(200, event.content)
+          : matrixError(404, 'M_NOT_FOUND', 'State event not found');
+      }
+      if (method === 'PUT') {
+        if (eventType === 'm.room.encryption') {
+          return matrixError(403, 'M_FORBIDDEN', 'Encryption is disabled on this homeserver');
+        }
+        const content = parseBody(request);
+        if (eventType === 'm.room.power_levels' && powerLevels.privilegedCreators) {
+          const users = asRecord(content.users);
+          if ([...powerLevels.creators].some((creator) => Object.hasOwn(users, creator))) {
+            return matrixError(
+              400,
+              'M_INVALID_PARAM',
+              'creator user IDs are not allowed in the `users` field',
+            );
+          }
+        }
+        if (
+          membershipOf(room, sender, state) !== 'join' ||
+          senderLevel < requiredEventLevel(powerLevels, eventType) ||
+          (eventType === 'm.room.power_levels' &&
+            !powerLevelsChangeAllowed(powerLevels, content, senderLevel))
+        ) {
+          return matrixError(403, 'M_FORBIDDEN', 'Not allowed to send this state event');
+        }
+        const event = append(room, {type: eventType, sender, state_key: key, content});
+        room.changedAt = stream;
+        changed();
+        return json(200, {event_id: event.event_id});
+      }
+    }
     if (method === 'GET' && action === 'messages') return messages(room, url.searchParams);
     if (method === 'GET' && action === 'members') {
       // Current member state, optionally at the numeric next_batch token the
@@ -1073,6 +1591,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     addRoom,
     addInvite,
     addEvent,
+    roomState,
+    members: memberStates,
     setDirect,
     addAccount,
     /** Current m.direct content, for assertions; change it with setDirect. */

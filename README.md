@@ -3,8 +3,8 @@
 OpenCloud-Web-Extension (App-Id `matrix-chat`), die einen Matrix-Chat in OpenCloud einbindet. Die
 Benutzer melden sich mit ihrem OpenCloud-Konto an, ohne ein Passwort einzugeben.
 
-**Stand:** Phase 1 (Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben und Direktnachrichten per
-Namenssuche). Räume je Space, Dateien und Benachrichtigungen folgen in späteren Phasen, siehe
+**Stand:** Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben, Direktnachrichten per Namenssuche
+und Chat-Tab für Projekt-Spaces. Dateien und Benachrichtigungen folgen in späteren Phasen, siehe
 [Grenzen](#grenzen).
 
 - Homeserver, Element Web und der Keycloak-Client kommen aus
@@ -19,14 +19,42 @@ Namenssuche). Räume je Space, Dateien und Benachrichtigungen folgen in spätere
 - **Menüeintrag „Chat“** im App-Menü von OpenCloud für angemeldete Benutzer. Die Ansicht liegt
   unter `/matrix-chat`, der gewählte Raum steht in der Adresse (`/matrix-chat/<Raum-Id>`), sodass
   Neuladen und „Zurück“ ihn behalten.
+- **Tab „Chat“ für Projekt-Spaces** in der Seitenleiste von OpenCloud: Er erscheint für eine
+  einzelne ausgewählte Ressource in einem Projekt-Space (Space, Ordner oder Datei), nicht in
+  persönlichen Spaces und nicht bei Freigaben. Er zeigt den Raum des Space mit Verlauf und
+  Schreibfeld.
+- **Space-Raum über einen Alias:** Die App findet ihn über
+  `#oc-space-<UUID des Space>:<Servername>`. Die UUID ist der Teil der Space-Id nach dem `$`.
+- **Zustände des Tabs:** nicht angemeldet (mit „Anmelden“), Homeserver nicht erreichbar, kein Raum
+  vorhanden, eingeladen, Mitglied und kein Zugang.
+- **Chat einrichten:** Wer im Space „Kann verwalten“ hat, legt den Raum mit „Chat einrichten“ an:
+  mit dem Namen des Space, ohne Verschlüsselung und so, dass neue Mitglieder den bisherigen Verlauf
+  sehen. Die App lädt alle Mitglieder des Space ein (Benutzer und Mitglieder aufgelöster Gruppen).
+  Andere Benutzer sehen den Hinweis, dass ein Verwalter den Chat einrichten kann.
+- **Rechte im Space-Raum:** „Kann verwalten“ wird Moderator (Stufe 50). Moderatoren können
+  Mitglieder entfernen, den Raum umbenennen und weitere Moderatoren setzen. Einladen kann jedes
+  Mitglied; schreiben können alle, auch Benutzer mit „Kann ansehen“.
+- **Abgleich beim Öffnen des Tabs:** Fehlende Mitglieder des Space werden eingeladen. Ist der
+  angemeldete Benutzer Moderator, entfernt die App außerdem Mitglieder, die nicht mehr zum Space
+  gehören, setzt die Moderatoren und übernimmt einen geänderten Namen des Space. Schlägt das Lesen
+  der Mitglieder aus OpenCloud fehl, ändert die App nichts. Ein eingeladenes Mitglied tritt beim
+  Öffnen des Tabs ohne Nachfrage bei.
+- **Abgleich ohne eigenen Dienst:** Alles geschieht in der App mit den Rechten des angemeldeten
+  Benutzers. Sie liest die Space-Mitglieder über
+  `GET /graph/v1beta1/drives/<Space-Id>/root/permissions`, löst Gruppen über
+  `GET /graph/v1.0/groups/<id>?$expand=members` auf und liest Benutzer über
+  `GET /graph/v1.0/users/<id>`. Die Matrix-Adresse bildet sie wie bei „Neue Unterhaltung“ aus dem
+  Benutzernamen; einen Benutzernamen ohne gültigen lokalen Teil lässt sie aus. „Kann verwalten“
+  erkennt sie an der festen Rollen-Id `312c0871-5ef7-4b3a-85b6-0e4074c64049` (opencloud v9.3.0,
+  `services/graph/pkg/unifiedrole/roles.go`). Das ersetzt den Abgleichsdienst aus Schritt 2 von
+  `matrix/PLAN.md` in protronic/opencloud-compose.
 - **Anmeldung per Popup ohne Passwortabfrage:** Ein Klick auf „Anmelden“ öffnet ein kleines
   Fenster zum Homeserver. Mit der bestehenden Keycloak-Sitzung von OpenCloud schließt es sich ohne
   Eingabe. Die Kopfzeile zeigt danach das Matrix-Konto (`@<benutzername>:<servername>`) und
   „Abmelden“.
 - **Raumliste** mit Name, letzter Nachricht, Zeit und Ungelesen-Zähler, neueste Aktivität zuerst.
   Räume ohne eigenen Namen werden sprachneutral nach ihren beigetretenen oder eingeladenen
-  Mitgliedern benannt; ohne solche Mitglieder erscheint „Raum ohne Namen“. Spaces sind keine
-  Chat-Räume und erscheinen nicht in der Liste.
+  Mitgliedern benannt; ohne solche Mitglieder erscheint „Raum ohne Namen“.
 - **Einladungen** über der Raumliste, mit „Annehmen“ und „Ablehnen“. Nach dem Annehmen laden sie
   den vorhandenen Verlauf automatisch nach, soweit die erste Seite noch nicht gefüllt ist.
 - **Neue Unterhaltung** über der Raumliste und im Leerzustand: Die Namenssuche verwendet denselben
@@ -134,10 +162,9 @@ sich die App dort selbst (ohne Secret).
   ab; die App enthält keinen Krypto-Code und kein WASM. Verschlüsselte Nachrichten erscheinen nur
   als Hinweis.
 - **Keine Threads, Anrufe und Einstellungen.** Dafür verweist die App auf Element Web.
-- **Nur Direktnachrichten mit einer Person.** „Neue Unterhaltung“ legt genau eine Direktnachricht
-  an oder öffnet eine vorhandene. Gruppenräume und Einladungen in bestehende Räume gibt es weiter
-  nur in Element Web; auch andere Räume entstehen dort. Die App zeigt Räume, in denen der Benutzer
-  Mitglied ist, und Einladungen.
+- **Direktnachrichten mit einer Person.** „Neue Unterhaltung“ legt genau eine Direktnachricht
+  an oder öffnet eine vorhandene. Weitere Räume außerhalb der Space-Räume entstehen nur in Element
+  Web. Die App zeigt Räume, in denen der Benutzer Mitglied ist, und Einladungen.
 - **Matrix-Adresse aus dem OpenCloud-Benutzernamen.** Für einen Treffer verwendet die App
   `onPremisesSamAccountName` und bildet `@<kleingeschriebener Benutzername>:<Servername>`, wobei der
   Servername aus der eigenen Matrix-Adresse kommt. Tuwunel v2.1.1 schreibt den Namen bei der
@@ -148,12 +175,19 @@ sich die App dort selbst (ohne Secret).
 - **Suche mit den Regeln des Teilen-Dialogs.** Die Mindestlänge kommt aus der Capability
   `files_sharing.search_min_length`, anderenfalls gelten 3 Zeichen. Anführungszeichen im
   Suchbegriff werden entfernt, damit die Graph-Suchanfrage wohlgeformt bleibt.
-- **Keine Dateien:** weder hochladen noch anhängen noch teilen. Bilder, Dateien, Audio, Video,
-  Standorte, Sticker und Umfragen erscheinen als einzeiliger Hinweis („wird hier nicht
+- **Keine Dateien im Chat:** weder hochladen noch anhängen noch teilen. Bilder, Dateien, Audio,
+  Video, Standorte, Sticker und Umfragen erscheinen als einzeiliger Hinweis („wird hier nicht
   angezeigt“).
 - **Keine Benachrichtigungen** außerhalb der Ansicht; den Ungelesen-Zähler gibt es nur in der
   Raumliste.
-- **Keine Räume je Space** und kein Chat-Panel in der Seitenleiste von OpenCloud.
+- **Keine Räume für Freigaben oder persönliche Spaces.**
+- **Verlassen des Space:** Wer den Space verlässt, bleibt im Raum, bis ein Moderator den Tab
+  öffnet.
+- **Ersteller des Space-Raums:** Im Raumformat 12 hat er die höchste Stufe; andere können ihn nicht
+  entfernen.
+- **Deaktivierter oder gelöschter Space:** Der Raum bleibt bestehen.
+- **Neue Mitglieder des Space:** Sie kommen erst in den Raum, wenn ein anderes Mitglied den Tab
+  öffnet; bis dahin sehen sie „kein Zugang“.
 - **Nachrichten nur als Text.** HTML aus Nachrichten wird nicht übernommen; erkannte Links sind
   anklickbar. Geschrieben wird nur reiner Text.
 - **Popup-Blocker:** Blockiert der Browser das Anmeldefenster, bittet die App darum, Pop-ups für
@@ -161,7 +195,7 @@ sich die App dort selbst (ohne Secret).
   Minuten, bricht sie mit einem Hinweis ab.
 - Verweigert der Browser `localStorage`, gilt die Sitzung nur bis zum Neuladen der Seite.
 
-Räume je Space, Dateien und Benachrichtigungen sind für spätere Phasen geplant (`matrix/PLAN.md`).
+Dateien und Benachrichtigungen sind für spätere Phasen geplant (`matrix/PLAN.md`).
 
 ## Entwicklung
 
@@ -319,6 +353,18 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Element Web zeigt den Raum als Direktnachricht.
 - [ ] Bei Benutzernamen mit Großbuchstaben oder Sonderzeichen stimmt die gebildete Matrix-Adresse
       mit dem Konto überein, das Tuwunel bei der Anmeldung anlegt.
+
+**Space-Räume**
+
+- [ ] Tab und Zustände erscheinen in einem Projekt-Space, auch bei ausgewähltem Ordner und Datei;
+      im persönlichen Space erscheint kein Tab.
+- [ ] Raum anlegen als Verwalter; Mitglieder mit „Kann bearbeiten“ und „Kann ansehen“ sowie ein
+      Mitglied aus einer Gruppe kommen in den Raum.
+- [ ] Ein neues Mitglied des Space kommt nach dem Öffnen des Tabs durch ein anderes Mitglied in den
+      Raum.
+- [ ] Ein entferntes Mitglied ist nach dem Öffnen des Tabs durch einen Verwalter nicht mehr im Raum.
+- [ ] Element Web zeigt den Raum unter demselben Alias.
+- [ ] Die Konsole zeigt keine CSP-Meldung.
 
 **Aussehen**
 

@@ -3,15 +3,20 @@ import type {Timeline} from '../matrix/types';
 import MessageComposer from './MessageComposer.vue';
 import MessageHistory from './MessageHistory.vue';
 
-defineProps<{
-  roomName: string;
-  timeline: Timeline;
-  /** The invited peer has not opened the chat and has no Matrix account yet. */
-  peerWithoutAccount: boolean;
-  /** Address of the room in Element Web, if Element Web is configured. */
-  elementRoomUrl?: string;
-  now: number;
-}>();
+withDefaults(
+  defineProps<{
+    roomName: string;
+    timeline: Timeline;
+    /** Show the link back to the room list; the space panel has no room list. */
+    showBack?: boolean;
+    /** The invited peer has not opened the chat and has no Matrix account yet. */
+    peerWithoutAccount: boolean;
+    /** Address of the room in Element Web, if Element Web is configured. */
+    elementRoomUrl?: string;
+    now: number;
+  }>(),
+  {showBack: true},
+);
 
 defineEmits<{
   loadOlder: [];
@@ -31,6 +36,7 @@ defineEmits<{
     <header class="matrix-chat-conversation-header">
       <!-- Narrow windows show either the rooms or the conversation. -->
       <router-link
+        v-if="showBack"
         class="matrix-chat-conversation-back"
         data-testid="matrix-chat-back"
         :to="{params: {roomId: null}}"

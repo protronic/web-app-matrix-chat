@@ -5,6 +5,7 @@ import type {
   Room,
   RoomNameState,
 } from 'matrix-js-sdk/lib/matrix.js';
+import type {RoomPowerLevelsEventContent} from 'matrix-js-sdk/lib/@types/state_events.js';
 import type {FetchLike} from '../auth/oidc';
 import {type AccessTokenSource, createAuthorizedFetch} from './authFetch';
 import {findDirectRoom, localpart} from './direct';
@@ -19,6 +20,8 @@ import {
   type Message,
   type MessageStatus,
   type RoomSummary,
+  type SpaceRoomMember,
+  type SpaceRoomSnapshot,
   type Timeline,
 } from './types';
 
@@ -54,6 +57,25 @@ export type ChatClient = {
   selectRoom(roomId: string | null): void;
   /** Reuses or creates a DM and resolves with its room id once it is in `state.rooms`. */
   openDirect(userId: string): Promise<string | null>;
+  /** Room id behind an alias; null only for a 404 M_NOT_FOUND answer. */
+  resolveAlias(alias: string): Promise<string | null>;
+  /** Membership of the signed-in user as the last sync reported it. */
+  ownMembership(roomId: string): 'join' | 'invite' | null;
+  /** Creates a space room and resolves with its id once it is in `state.rooms`. */
+  createSpaceRoom(options: {
+    aliasName: string;
+    name: string;
+    invite: string[];
+    moderators: string[];
+  }): Promise<string>;
+  /** Members, levels and raw name of a joined room; null if the user has not joined it. */
+  roomSnapshot(roomId: string): Promise<SpaceRoomSnapshot | null>;
+  inviteMember(roomId: string, userId: string): Promise<void>;
+  /** Kicks a member or withdraws an invitation. */
+  removeMember(roomId: string, userId: string): Promise<void>;
+  /** Changes only these user entries; level 0 removes an entry. */
+  setMemberLevels(roomId: string, levels: Record<string, number>): Promise<void>;
+  setRoomName(roomId: string, name: string): Promise<void>;
   /** Fetches older messages of the selected room. Never rejects. */
   loadOlder(): Promise<void>;
   /** Sends a text message to the selected room; it shows at once as `sending`. */
@@ -64,7 +86,10 @@ export type ChatClient = {
   discard(messageId: string): void;
   /** Marks the selected room as read up to its latest message. */
   markRead(): void;
-  /** Joins the room of an invitation; false if the homeserver refused. */
+  /**
+   * Joins the room of an invitation and briefly waits for its synced state;
+   * false if the homeserver refused or the client stopped.
+   */
   acceptInvite(roomId: string): Promise<boolean>;
   /** Declines an invitation; false if the homeserver refused. */
   declineInvite(roomId: string): Promise<boolean>;
@@ -79,7 +104,25 @@ const tokenPlaceholder = 'managed-by-the-session';
 
 const loadSdk = (): Promise<MatrixSdk> => import('./sdk');
 const directEventType = 'm.direct' as EventType.Direct;
+const roomCreateEventType = 'm.room.create' as EventType.RoomCreate;
 const roomNameEventType = 'm.room.name' as EventType.RoomName;
+const roomPowerLevelsEventType = 'm.room.power_levels' as EventType.RoomPowerLevels;
+/** Room versions before MSC4289 do not give their creators infinite power. */
+const preHydraRoomVersions = new Set(['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11']);
+/**
+ * Tuwunel replaces a complete top-level `events` map from the override. Keep
+ * its protective defaults and set the levels space moderators need.
+ */
+const spaceRoomEventLevels: Record<string, number> = {
+  'm.room.name': 50,
+  'm.room.power_levels': 50,
+  'm.room.server_acl': 100,
+  'm.room.encryption': 100,
+  'm.room.history_visibility': 100,
+  'm.room.tombstone': 150,
+  'org.matrix.msc3381.poll.response': 0,
+  'm.poll.response': 0,
+};
 /** A broken or unexpectedly talkative server can not keep an opening busy forever. */
 const maxAutoBackfillRounds = 50;
 
@@ -103,17 +146,91 @@ function isMatrixUserId(userId: string): boolean {
 }
 
 /** The SDK error is inspected structurally so this module needs no runtime SDK import. */
-function isMissingProfile(error: unknown): boolean {
+function matrixErrorCode(error: unknown): string | null {
+  if (typeof error !== 'object' || error === null) return null;
+  const candidate = error as {errcode?: unknown; data?: {errcode?: unknown}};
+  if (typeof candidate.errcode === 'string') return candidate.errcode;
+  return typeof candidate.data?.errcode === 'string' ? candidate.data.errcode : null;
+}
+
+function isMatrixError(error: unknown, httpStatus: number, errcode: string): boolean {
   if (typeof error !== 'object' || error === null) return false;
-  const candidate = error as {
-    httpStatus?: unknown;
-    errcode?: unknown;
-    data?: {errcode?: unknown};
-  };
   return (
-    candidate.httpStatus === 404 &&
-    (candidate.errcode === 'M_NOT_FOUND' || candidate.data?.errcode === 'M_NOT_FOUND')
+    (error as {httpStatus?: unknown}).httpStatus === httpStatus &&
+    matrixErrorCode(error) === errcode
   );
+}
+
+function isMissingProfile(error: unknown): boolean {
+  return isMatrixError(error, 404, 'M_NOT_FOUND');
+}
+
+/**
+ * Keeps useful structured codes without retaining an SDK error's URL, headers,
+ * event or server-provided message. None of those is needed by the interface.
+ */
+function safeMatrixError(error: unknown, message: string): Error {
+  const safe = new Error(message) as Error & {errcode?: string; httpStatus?: number};
+  const errcode = matrixErrorCode(error);
+  if (errcode) safe.errcode = errcode;
+  if (typeof error === 'object' && error !== null) {
+    const status = (error as {httpStatus?: unknown}).httpStatus;
+    if (typeof status === 'number') safe.httpStatus = status;
+  }
+  return safe;
+}
+
+function asRecord(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+}
+
+function integerOr(value: unknown, fallback: number): number {
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : fallback;
+}
+
+type SnapshotPowerLevels = {
+  content: Record<string, unknown>;
+  hasEvent: boolean;
+  creators: Set<string>;
+  privilegedCreators: boolean;
+};
+
+/** Reads creators and power levels from state, independently of SDK member caches. */
+function snapshotPowerLevels(room: Room): SnapshotPowerLevels {
+  const create = room.currentState.getStateEvents(roomCreateEventType, '');
+  const createContent = asRecord(create?.getContent());
+  const powerLevels = room.currentState.getStateEvents(roomPowerLevelsEventType, '');
+  const privilegedCreators = !preHydraRoomVersions.has(room.getVersion());
+  const creators = new Set<string>();
+  const sender = create?.getSender();
+  if (sender) creators.add(sender);
+  if (!privilegedCreators && typeof createContent.creator === 'string') {
+    creators.add(createContent.creator);
+  }
+  if (privilegedCreators && Array.isArray(createContent.additional_creators)) {
+    for (const userId of createContent.additional_creators) {
+      if (typeof userId === 'string') creators.add(userId);
+    }
+  }
+  return {
+    content: asRecord(powerLevels?.getContent()),
+    hasEvent: powerLevels !== null,
+    creators,
+    privilegedCreators,
+  };
+}
+
+function snapshotPowerLevel(powerLevels: SnapshotPowerLevels, userId: string): number {
+  if (powerLevels.privilegedCreators && powerLevels.creators.has(userId)) return Infinity;
+  // Before version 12, the creator has level 100 only while no power-levels
+  // event exists. An existing event uses its users map and users_default.
+  if (!powerLevels.hasEvent && powerLevels.creators.has(userId)) return 100;
+  const users = asRecord(powerLevels.content.users);
+  const own = users[userId];
+  if (typeof own === 'number' && Number.isSafeInteger(own)) return own;
+  return integerOr(powerLevels.content.users_default, 0);
 }
 
 type ProfileResult = {
@@ -151,6 +268,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   const loadingOlder = new Map<string, symbol>();
   /** Room object and membership as they were after the last completed sync. */
   const syncedRooms = new Map<string, {room: Room; membership: string}>();
+  /** Only join/invite memberships reported by the last completed sync. */
+  const syncedMemberships = new Map<string, 'join' | 'invite'>();
   /** The one automatic backfill allowed for the current selection. */
   let autoBackfill: AutoBackfill | null = null;
   /** Normalized SDK names, used only when lazy loading left no member names. */
@@ -168,6 +287,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     connection = finalState;
     autoBackfill = null;
     syncedRooms.clear();
+    syncedMemberships.clear();
     loadingOlder.clear();
     const running = client;
     client = null;
@@ -183,6 +303,20 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     if (stopped) return;
     shutDown('signed-out');
     options.onSignedOut?.();
+  }
+
+  function runningClient(): MatrixClient {
+    if (stopped) throw new Error('The Matrix client is stopped');
+    if (!client) throw new Error('The Matrix client is not ready');
+    return client;
+  }
+
+  function ensureCurrent(running: MatrixClient): void {
+    if (stopped || client !== running) throw new Error('The Matrix client is stopped');
+  }
+
+  function ownMembership(roomId: string): 'join' | 'invite' | null {
+    return syncedMemberships.get(roomId) ?? null;
   }
 
   function memberName(room: Room, userId: string): string {
@@ -563,8 +697,12 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     }
     const rooms: RoomSummary[] = [];
     const invites: Invite[] = [];
+    syncedMemberships.clear();
     for (const room of client.getRooms()) {
       const membership = room.getMyMembership();
+      if (membership === 'join' || membership === 'invite') {
+        syncedMemberships.set(room.roomId, membership);
+      }
       if (membership === 'invite') invites.push(toInvite(room));
       // Spaces group rooms; they are no chat rooms themselves.
       else if (membership === 'join' && !room.isSpaceRoom()) {
@@ -591,35 +729,37 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     });
   }
 
-  /** Waits for the public state, not only for the SDK's internal room object. */
-  async function waitForRoom(roomId: string, peerId?: string): Promise<void> {
-    const arrived = (state: ChatState): boolean => {
-      const room = state.rooms.find((candidate) => candidate.id === roomId);
-      return room !== undefined && (!peerId || room.directUserId === peerId);
-    };
-    if (arrived(store.getSnapshot())) return;
+  /** Waits for a public state condition, but never beyond a missing sync echo. */
+  async function waitForState(arrived: (state: ChatState) => boolean): Promise<boolean> {
+    const terminal = (state: ChatState): boolean =>
+      state.connection === 'stopped' || state.connection === 'signed-out';
+    if (arrived(store.getSnapshot())) return true;
+    if (terminal(store.getSnapshot())) return false;
 
-    await new Promise<void>((resolve) => {
+    return new Promise<boolean>((resolve) => {
       let done = false;
       let unsubscribe = () => {};
-      const finish = () => {
+      const finish = (result: boolean) => {
         if (done) return;
         done = true;
         clearTimeout(timer);
         unsubscribe();
-        resolve();
+        resolve(result);
       };
       // A missing sync echo must not leave the interface waiting forever.
-      const timer = setTimeout(finish, 5000);
+      const timer = setTimeout(() => finish(false), 5000);
       unsubscribe = store.subscribe((state) => {
-        if (
-          arrived(state) ||
-          state.connection === 'stopped' ||
-          state.connection === 'signed-out'
-        ) {
-          finish();
-        }
+        if (arrived(state)) finish(true);
+        else if (terminal(state)) finish(false);
       });
+    });
+  }
+
+  /** Waits for the public state, not only for the SDK's internal room object. */
+  function waitForRoom(roomId: string, peerId?: string): Promise<boolean> {
+    return waitForState((state) => {
+      const room = state.rooms.find((candidate) => candidate.id === roomId);
+      return room !== undefined && (!peerId || room.directUserId === peerId);
     });
   }
 
@@ -710,6 +850,218 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       });
     directOpenings.set(userId, opening);
     return opening;
+  }
+
+  async function resolveAlias(alias: string): Promise<string | null> {
+    const running = runningClient();
+    try {
+      const resolved = await running.getRoomIdForAlias(alias);
+      ensureCurrent(running);
+      if (typeof resolved.room_id !== 'string' || resolved.room_id === '') {
+        throw new Error('The homeserver returned an invalid room id');
+      }
+      return resolved.room_id;
+    } catch (error) {
+      if (!stopped && isMatrixError(error, 404, 'M_NOT_FOUND')) return null;
+      throw safeMatrixError(error, 'The room alias could not be resolved');
+    }
+  }
+
+  async function createSpaceRoom(space: {
+    aliasName: string;
+    name: string;
+    invite: string[];
+    moderators: string[];
+  }): Promise<string> {
+    const running = runningClient();
+    const currentSdk = sdk;
+    if (!currentSdk) throw new Error('The Matrix client is not ready');
+    const users: Record<string, number> = {};
+    for (const userId of space.moderators) {
+      // Version 12 rejects every creator in `users`; the creator has Infinity.
+      if (userId !== options.userId) users[userId] = 50;
+    }
+
+    let roomId = '';
+    try {
+      const created = await running.createRoom({
+        room_alias_name: space.aliasName,
+        name: space.name,
+        invite: [...space.invite],
+        preset: currentSdk.Preset.PrivateChat,
+        room_version: '12',
+        initial_state: [
+          {
+            type: 'm.room.history_visibility',
+            state_key: '',
+            content: {history_visibility: 'shared'},
+          },
+        ],
+        power_level_content_override: {
+          ban: 50,
+          events: {...spaceRoomEventLevels},
+          events_default: 0,
+          invite: 0,
+          kick: 50,
+          redact: 50,
+          state_default: 50,
+          users,
+          users_default: 0,
+        },
+      });
+      ensureCurrent(running);
+      roomId = created.room_id;
+      if (!roomId) throw new Error('The homeserver returned no room id');
+    } catch (error) {
+      throw safeMatrixError(error, 'The space room could not be created');
+    }
+
+    queueRefresh();
+    const arrived = await waitForRoom(roomId);
+    ensureCurrent(running);
+    if (!arrived) throw new Error('The created space room did not appear in the chat state');
+    return roomId;
+  }
+
+  async function roomSnapshot(roomId: string): Promise<SpaceRoomSnapshot | null> {
+    if (stopped) return null;
+    const running = runningClient();
+    if (ownMembership(roomId) !== 'join') return null;
+    let room = running.getRoom(roomId);
+    if (!room) return null;
+
+    try {
+      // Lazy loading can omit both joined and invited members from `/sync`.
+      await room.loadMembersIfNeeded();
+      if (stopped || client !== running || ownMembership(roomId) !== 'join') return null;
+      const current = running.getRoom(roomId);
+      if (!current) return null;
+      if (current !== room) {
+        room = current;
+        await room.loadMembersIfNeeded();
+        if (stopped || client !== running || ownMembership(roomId) !== 'join') return null;
+      }
+    } catch (error) {
+      if (stopped) return null;
+      throw safeMatrixError(error, 'The room members could not be loaded');
+    }
+
+    const powerLevels = snapshotPowerLevels(room);
+    const members: SpaceRoomMember[] = [];
+    for (const member of room.getMembers()) {
+      if (member.userId === options.userId) continue;
+      if (member.membership !== 'join' && member.membership !== 'invite') continue;
+      members.push({
+        userId: member.userId,
+        membership: member.membership,
+        powerLevel: snapshotPowerLevel(powerLevels, member.userId),
+      });
+    }
+    // The joined membership is established by the last sync, even if a lazy
+    // member response somehow omitted our own event.
+    members.push({
+      userId: options.userId,
+      membership: 'join',
+      powerLevel: snapshotPowerLevel(powerLevels, options.userId),
+    });
+    members.sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0));
+
+    const events = asRecord(powerLevels.content.events);
+    const stateDefault = integerOr(powerLevels.content.state_default, 50);
+    const requiredFor = (eventType: string): number => integerOr(events[eventType], stateDefault);
+    const nameContent = asRecord(
+      room.currentState.getStateEvents(roomNameEventType, '')?.getContent(),
+    );
+    return {
+      roomId: room.roomId,
+      name: typeof nameContent.name === 'string' ? nameContent.name : '',
+      ownUserId: options.userId,
+      ownPowerLevel: snapshotPowerLevel(powerLevels, options.userId),
+      members,
+      required: {
+        invite: integerOr(powerLevels.content.invite, 0),
+        kick: integerOr(powerLevels.content.kick, 50),
+        name: requiredFor('m.room.name'),
+        powerLevels: requiredFor('m.room.power_levels'),
+      },
+    };
+  }
+
+  async function inviteMember(roomId: string, userId: string): Promise<void> {
+    const running = runningClient();
+    try {
+      await running.invite(roomId, userId);
+      ensureCurrent(running);
+    } catch (error) {
+      throw safeMatrixError(error, 'The member could not be invited');
+    } finally {
+      queueRefresh();
+    }
+  }
+
+  async function removeMember(roomId: string, userId: string): Promise<void> {
+    const running = runningClient();
+    try {
+      await running.kick(roomId, userId);
+      ensureCurrent(running);
+    } catch (error) {
+      throw safeMatrixError(error, 'The member could not be removed');
+    } finally {
+      queueRefresh();
+    }
+  }
+
+  async function setMemberLevels(roomId: string, levels: Record<string, number>): Promise<void> {
+    const running = runningClient();
+    const entries = Object.entries(levels);
+    for (const [, level] of entries) {
+      if (!Number.isSafeInteger(level)) throw new Error('Power levels must be safe integers');
+    }
+    if (entries.length === 0) return;
+
+    try {
+      let current: RoomPowerLevelsEventContent = {};
+      try {
+        const fetched: unknown = await running.getStateEvent(
+          roomId,
+          roomPowerLevelsEventType,
+          '',
+        );
+        if (typeof fetched !== 'object' || fetched === null || Array.isArray(fetched)) {
+          throw new Error('The homeserver returned invalid power levels');
+        }
+        current = {...(fetched as Record<string, unknown>)} as RoomPowerLevelsEventContent;
+      } catch (error) {
+        if (!isMatrixError(error, 404, 'M_NOT_FOUND')) throw error;
+      }
+      ensureCurrent(running);
+
+      const users = {...(asRecord(current.users) as Record<string, number>)};
+      for (const [userId, level] of entries) {
+        if (level === 0) delete users[userId];
+        else users[userId] = level;
+      }
+      // Only `users` changes; all other current content survives the write.
+      const content = {...current, users};
+      await running.sendStateEvent(roomId, roomPowerLevelsEventType, content);
+      ensureCurrent(running);
+    } catch (error) {
+      throw safeMatrixError(error, 'The member power levels could not be changed');
+    } finally {
+      queueRefresh();
+    }
+  }
+
+  async function setRoomName(roomId: string, name: string): Promise<void> {
+    const running = runningClient();
+    try {
+      await running.setRoomName(roomId, name);
+      ensureCurrent(running);
+    } catch (error) {
+      throw safeMatrixError(error, 'The room name could not be changed');
+    } finally {
+      queueRefresh();
+    }
   }
 
   function findEvent(room: Room, messageId: string): MatrixEvent | undefined {
@@ -830,6 +1182,15 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
 
     openDirect,
 
+    resolveAlias,
+    ownMembership,
+    createSpaceRoom,
+    roomSnapshot,
+    inviteMember,
+    removeMember,
+    setMemberLevels,
+    setRoomName,
+
     async loadOlder() {
       const room = selectedRoom();
       if (room) await fetchOlder(room);
@@ -880,10 +1241,21 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     },
 
     async acceptInvite(roomId) {
-      if (!client) return false;
+      const running = client;
+      if (!running) return false;
       try {
-        await client.joinRoom(roomId);
-        return true;
+        await running.joinRoom(roomId);
+        queueRefresh();
+        await waitForState((state) => {
+          if (ownMembership(roomId) !== 'join') return false;
+          if (state.rooms.some((room) => room.id === roomId)) return true;
+          // Matrix spaces stay out of the chat room list by design.
+          return (
+            running.getRoom(roomId)?.isSpaceRoom() === true &&
+            !state.invites.some((invite) => invite.roomId === roomId)
+          );
+        });
+        return !stopped;
       } catch {
         return false;
       } finally {

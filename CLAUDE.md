@@ -7,8 +7,8 @@ Homeservers Tuwunel). Der Chat soll Spaces und Dateien kennen und die Dialoge vo
 
 Plan und Entscheidungen stehen in protronic/opencloud-compose: `matrix/PLAN.md` auf dem Branch
 `feat/matrix-tuwunel` und Issue protronic/opencloud-compose#29. Dieses Repository setzt die
-Extension um (dort „Step 1“ bis „Step 4“), der Abgleich der Raum-Mitglieder mit den Spaces ist
-ein eigener Dienst und gehört nicht hierher.
+Extension um (dort „Step 1“ bis „Step 4“). Der Abgleich der Raum-Mitglieder mit den Spaces
+geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigenen Dienst gibt es nicht.
 
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
@@ -55,15 +55,25 @@ ein eigener Dienst und gehört nicht hierher.
   nichts davon wird importiert (weder Design-System noch vue-router gehören ins Bundle, vue-router
   teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`. Nachrichten nur über
   Text-Interpolation, kein `v-html`.
+- `src/components/SpaceChatPanel.vue`: der Tab „Chat“ der Seitenleiste (Erweiterung `sidebarPanel`
+  an `global.files.sidebar` in `src/index.ts`). `src/ui/spacePanel.ts` entscheidet, für welche
+  Auswahl er erscheint; `src/composables/useChatSession.ts` teilt Sitzung und Anmeldung zwischen
+  Ansicht und Tab.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
   `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
   `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter).
   `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
+- `src/space/`: Logik des Space-Raums ohne Vue: `alias.ts` (Alias aus der Space-Id), `members.ts`
+  (Mitglieder des Space aus den Berechtigungen, Gruppen aufgelöst), `graphDirectory.ts`
+  (Graph-Aufrufe über ein injiziertes `GraphGet`), `reconcile.ts` (Abgleich als Funktion aus Soll
+  und Ist), `spaceChat.ts` (Ablauf des Tabs: Zustände, Anlegen, Beitritt, Abgleich).
 - `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
   `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
   Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`) und
-  hält den Zustand aktuell, `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
+  hält den Zustand aktuell. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums,
+  eine Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
+  der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
   der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab, `media.ts`
   lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und findet
   vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Nur `sdk.ts` importiert
@@ -76,16 +86,20 @@ ein eigener Dienst und gehört nicht hierher.
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
 - `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel, `/sync` und die
   Endpunkte des Chats) für Unit-Tests (als `fetch`) und Harness (Fixture `homeserver`); Räume,
-  Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`.
+  Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`. Für Space-Räume kennt er
+  Aliase, Raumversion 12, Stufenprüfung sowie `roomState`/`members`.
   `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die Harness-
   Fixture `directory` nach.
+- `tests/mocks/spaceDirectory.ts`: nachgebildete Graph-Schnittstelle für Berechtigungen, Gruppen
+  und Benutzer für Unit-Tests und Harness.
 - `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
   Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
   `elementWebUrl`, `user`, `searchMinLength`), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln
   in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in der Konsole). Die Fixture
-  `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung.
+  `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung. Die Seite kann auch den Tab
+  zeigen; Optionen für den Tab siehe `runtime.ts`.
 
 ## Einsatz
 Gebaut und ausgerollt wird in protronic/opencloud-compose (`web-app-submodules/build-web-extensions.sh`,
