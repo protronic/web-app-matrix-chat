@@ -83,13 +83,17 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   Auswahl er erscheint; `src/composables/useChatSession.ts` teilt Sitzung und Anmeldung zwischen
   Ansicht und Tab. `pickFile` kommt als Prop an, die Auswahl startet im aktuellen Space.
   Im schmalen Tab steht das Eingabefeld in voller Breite über einer eigenen Zeile mit den Knöpfen
-  für Anhang und Senden.
+  für Anhang und Senden. `src/composables/usePanelHeight.ts` misst die sichtbare Höhe des nächsten
+  scrollenden Vorfahren und setzt sie nur am eigenen Panel; `src/ui/panelHeight.ts` berechnet
+  Padding und Offset ohne Vue. Ohne scrollenden Vorfahren bleibt `height: 100%` der Fallback.
+  Kopf und Schreibfeld bleiben stehen, nur der Verlauf scrollt.
 - `src/components/ShareToChat.vue`: Inhalt des Dialogs „Im Chat teilen“, vom Host per
   `dispatchModal` geöffnet und lazy geladen. Die Erweiterung `action` in `src/index.ts` registriert
   ihn an `global.files.context-actions` und `global.files.batch-actions`.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
   `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
-  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter).
+  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter), `panelHeight.ts` (verfügbare Höhe
+  des Space-Tabs aus Container, Padding und Offset).
   `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
 - `src/space/`: Logik des Space-Raums ohne Vue: `alias.ts` (Alias aus der Space-Id), `members.ts`
   (Mitglieder des Space aus den Berechtigungen, Gruppen aufgelöst), `graphDirectory.ts`
@@ -149,10 +153,14 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   der Konsole). Die Fixture `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung, `files`
   die DriveItem-Aufrufe der Dateikarten; `runtime.ts` stellt deren zwischengespeicherten Lookup für
   Ansicht und Tab bereit. Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat
-  teilen“ zeigen; Optionen für den Tab und den Dialog siehe `runtime.ts`. Der Dialog wird in
-  `tests/harness/share.spec.ts` geprüft, Dateikarten in weiteren Browser-Tests in `tests/harness/`
-  und das Anhängen in `tests/harness/attach.spec.ts`. Die Query-Option `pickFile=<JSON-Array>` bildet
-  die Dateiauswahl nach: Objekte liefern nacheinander Ressourcen, `null` bricht ab und `"error"`
+  teilen“ zeigen; Optionen für den Tab und den Dialog siehe `runtime.ts`. Für den Tab bildet
+  `index.html` den Body der Sidebar aus OpenCloud Web 9.0.0 mit fester Höhe, `overflow: auto`,
+  Padding, `.sidebar-panel__body-content` und dem Flex-Wrapper ohne feste Höhe nach.
+  `tests/harness/space-layout.spec.ts` prüft daran langen Verlauf, Scrollen und Größenänderungen.
+  Der Dialog wird in `tests/harness/share.spec.ts` geprüft, Dateikarten in weiteren Browser-Tests in
+  `tests/harness/` und das Anhängen in `tests/harness/attach.spec.ts`. Die Query-Option
+  `pickFile=<JSON-Array>` bildet die Dateiauswahl nach: Objekte liefern nacheinander Ressourcen,
+  `null` bricht ab und `"error"`
   lässt die Auswahl fehlschlagen; die Aufrufe stehen in `window.__harnessPickFileCalls`. Ohne die
   Option gibt es keinen Knopf.
 

@@ -412,7 +412,7 @@ test('stops the panel client on sign-out', async ({page, homeserver, spaces}) =>
   expect(syncRequests()).toBe(count);
 });
 
-test('lays out the composer in two unclipped rows in a 350 px panel', async ({
+test('lays out the composer in two unclipped rows in a 350 px sidebar', async ({
   page,
   homeserver,
   spaces,
@@ -459,8 +459,19 @@ test('lays out the composer in two unclipped rows in a 350 px panel', async ({
 
   const panelBox = await layoutBox(panel(page));
   const composerBox = await layoutBox(composer);
-  expect(panelBox.width).toBe(350);
-  expect(composerBox.width).toBe(350);
+  expect(
+    await page.locator('#harness-space-sidebar').evaluate((element) => element.clientWidth),
+  ).toBe(350);
+  const availableWidth = await page.getByTestId('harness-sidebar-body').evaluate((element) => {
+    const style = getComputedStyle(element);
+    return (
+      element.clientWidth -
+      Number.parseFloat(style.paddingLeft) -
+      Number.parseFloat(style.paddingRight)
+    );
+  });
+  expect(panelBox.width).toBe(availableWidth);
+  expect(composerBox.width).toBe(availableWidth);
   const content = await composer.evaluate((element) => {
     const style = getComputedStyle(element);
     const bounds = element.getBoundingClientRect();

@@ -22,7 +22,8 @@ window.addEventListener('unhandledrejection', (event) => {
 
 const options = readHarnessOptions(window.location.search);
 if (options.panel === 'space') {
-  document.querySelector('#host')?.classList.add('harness-space-panel-host');
+  document.querySelector('#full-host')?.setAttribute('hidden', '');
+  document.querySelector('#harness-space-sidebar')?.removeAttribute('hidden');
 }
 
 /** Makes the host's close callback observable without unmounting the dialog. */
@@ -41,4 +42,4 @@ const view =
     : options.panel === 'share'
       ? ShareToChat
       : ChatView;
-mountInRuntime(view, options, '#host', closeShare);
+mountInRuntime(view, options, options.panel === 'space' ? '#host' : '#full-host', closeShare);

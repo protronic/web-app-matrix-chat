@@ -22,7 +22,9 @@ siehe [Grenzen](#grenzen).
 - **Tab „Chat“ für Projekt-Spaces** in der Seitenleiste von OpenCloud: Er erscheint für eine
   einzelne ausgewählte Ressource in einem Projekt-Space (Space, Ordner oder Datei), nicht in
   persönlichen Spaces und nicht bei Freigaben. Er zeigt den Raum des Space mit Verlauf und
-  Schreibfeld.
+  Schreibfeld. Der Tab misst die sichtbare Höhe des scrollenden Sidebar-Containers einschließlich
+  Padding und eigenem Offset. So bleiben Kopf und Schreibfeld sichtbar und nur der Verlauf scrollt;
+  ohne einen solchen Container dient `height: 100%` als Fallback.
 - **Space-Raum über einen Alias:** Die App findet ihn über
   `#oc-space-<UUID des Space>:<Servername>`. Die UUID ist der Teil der Space-Id nach dem `$`.
 - **Zustände des Tabs:** nicht angemeldet (mit „Anmelden“), Homeserver nicht erreichbar, kein Raum
@@ -300,9 +302,12 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
   beantwortet der Mock `GET /graph/v1beta1/drives/<Drive-Id>/items/<Id>` mit HTTP 400
   (`id does not belong to a share jail`). Die Fixture `files` beantwortet deren DriveItem-Aufrufe;
   `runtime.ts` stellt den zwischengespeicherten Lookup für Ansicht und Tab bereit.
-- Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat teilen“ zeigen. Die
-  Browser-Tests in `tests/harness/` prüfen Dateikarten und das Teilen; das Anhängen im Schreibfeld
-  prüft `tests/harness/attach.spec.ts`.
+- Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat teilen“ zeigen. Für den
+  Tab bildet `index.html` den scrollenden Sidebar-Body von OpenCloud Web 9.0.0 mit fester Höhe,
+  Padding und den Flex-Wrappern ohne feste Höhe nach. `tests/harness/space-layout.spec.ts` prüft
+  dadurch auch langen Verlauf, asynchrone Dateikarten, neue Nachrichten und Größenänderungen. Die
+  übrigen Browser-Tests in `tests/harness/` prüfen Dateikarten und das Teilen; das Anhängen im
+  Schreibfeld prüft `tests/harness/attach.spec.ts`.
 - Gemeinsame Regeln aller Browser-Tests (`fixtures.ts`): keine Anfragen an fremde Server, keine
   Fehler in der Konsole.
 
@@ -421,6 +426,10 @@ Demo-Stack von opencloud-compose zu prüfen:
 
 - [ ] Tab und Zustände erscheinen in einem Projekt-Space, auch bei ausgewähltem Ordner und Datei;
       im persönlichen Space erscheint kein Tab.
+- [ ] Ein langer Verlauf mit Dateikarten scrollt nur innerhalb des Tabs: Raumkopf und Schreibfeld
+      bleiben sichtbar, der Sidebar-Container selbst scrollt nicht. Neue Nachrichten halten das
+      Ende, „Ältere Nachrichten laden“ die Leseposition; das gilt auch nach einer Größenänderung
+      der Seitenleiste.
 - [ ] Raum anlegen als Verwalter; Mitglieder mit „Kann bearbeiten“ und „Kann ansehen“ sowie ein
       Mitglied aus einer Gruppe kommen in den Raum.
 - [ ] Ein neues Mitglied des Space kommt nach dem Öffnen des Tabs durch ein anderes Mitglied in den

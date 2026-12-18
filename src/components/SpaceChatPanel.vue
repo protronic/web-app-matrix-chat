@@ -1,8 +1,17 @@
 <script setup lang="ts">
-import {computed, onBeforeUnmount, onMounted, ref, shallowRef, watch} from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue';
 import {useGettext} from 'vue3-gettext';
 import type {ChatSession} from '../auth/session';
 import {useChatSession} from '../composables/useChatSession';
+import {usePanelHeight} from '../composables/usePanelHeight';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
 import {
@@ -62,6 +71,13 @@ const chatClient = shallowRef<ChatClient | null>(null);
 const spaceChat = shallowRef<SpaceChat | null>(null);
 const chat = useStore(() => chatClient.value?.state, emptyChatState);
 const panel = useStore(() => spaceChat.value?.state, emptySpaceChatState);
+const panelElement = useTemplateRef<HTMLElement>('panelElement');
+const panelHeight = usePanelHeight(panelElement);
+const panelStyle = computed(() =>
+  panelHeight.value === null
+    ? undefined
+    : {height: `${panelHeight.value}px`, flex: 'none'},
+);
 
 function stopSpaceChat() {
   spaceChat.value?.stop();
@@ -182,8 +198,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section
+    ref="panelElement"
     class="matrix-chat-space-panel"
     data-testid="matrix-chat-space-panel"
+    :style="panelStyle"
     :data-state="panelStatus"
     :data-reconcile="panel.reconcile"
     :aria-label="$gettext('Chat')"
