@@ -5,12 +5,16 @@ import {
   type Extension,
   type FileAction,
   type SidebarPanelExtension,
+  FilePickerModal,
+  createFileRouteOptions,
+  createLocationSpaces,
   defineWebApplication,
   useCapabilityStore,
   useClientService,
   useConfigStore,
   useMessages,
   useModals,
+  useSpacesStore,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
 import {computed, defineAsyncComponent, markRaw, watch} from 'vue';
@@ -37,6 +41,7 @@ const ShareToChat = defineAsyncComponent(() => import('./components/ShareToChat.
 
 /** Result reported by the lazily loaded share dialog. */
 type ShareResult = {roomId: string; roomName: string; count: number};
+type PickFile = (options?: {spaceId?: string}) => Promise<ShareResourceLike | null>;
 
 /**
  * Address of the static return page of the sign-in (`public/signin-callback.html`),
@@ -54,7 +59,9 @@ export default defineWebApplication({
     const clientService = useClientService();
     const capabilityStore = useCapabilityStore();
     const configStore = useConfigStore();
-    const {dispatchModal, removeModal} = useModals();
+    const modalStore = useModals();
+    const {dispatchModal, removeModal} = modalStore;
+    const spacesStore = useSpacesStore();
     const {showMessage} = useMessages();
     const graphGet: GraphGet = async (path, options) => {
       const {data} = await clientService.httpAuthenticated.get<unknown>(
@@ -72,6 +79,65 @@ export default defineWebApplication({
 
     // From `config` of the app in apps.yaml; the view explains what is missing or wrong.
     const config = parseChatConfig(applicationConfig);
+
+    const pickFile: PickFile = (options) =>
+      new Promise((resolve) => {
+        let settled = false;
+        let stopWatching = () => {};
+        const finish = (resource: ShareResourceLike | null) => {
+          if (settled) return;
+          settled = true;
+          stopWatching();
+          resolve(resource);
+        };
+
+        try {
+          const space =
+            options?.spaceId === undefined
+              ? spacesStore.personalSpace
+              : spacesStore.getSpace(options.spaceId);
+          // A route into a space needs its loaded drive alias. Never fall back to
+          // another space when the requested one is not available (yet).
+          if (!space) {
+            finish(null);
+            return;
+          }
+          const parentFolderLink = createLocationSpaces(
+            'files-spaces-generic',
+            createFileRouteOptions(space, {path: '/', fileId: space.fileId}),
+          );
+          const modal = dispatchModal({
+            elementClass: 'file-picker-modal',
+            title: $gettext('Attach file from OpenCloud'),
+            customComponent: markRaw(FilePickerModal),
+            hideActions: true,
+            focusTrapInitial: false,
+            onCancel: () => finish(null),
+            customComponentAttrs: () => ({
+              // An empty filter allows every file type. The embedded files app
+              // still navigates into folders but only reports files as picked.
+              allowedFileTypes: [],
+              parentFolderLink,
+              callbackFn: ({resource}: {resource: ShareResourceLike}) => finish(resource),
+            }),
+          });
+
+          // FilePickerModal removes itself after a pick and after an iframe
+          // cancel. Observing the store also covers Escape, the close button and
+          // removal by the host without an answer.
+          stopWatching = watch(
+            () => modalStore.modals.some(({id}) => id === modal.id),
+            (isOpen) => {
+              if (!isOpen) finish(null);
+            },
+            {flush: 'sync', immediate: true},
+          );
+          if (settled) stopWatching();
+        } catch {
+          // A missing or incomplete host space must not leave a pending picker.
+          finish(null);
+        }
+      });
 
     // The session at the homeserver belongs to the OpenCloud user. This runs with
     // every page of OpenCloud, also when the chat is not open: OpenCloud Web has
@@ -101,6 +167,7 @@ export default defineWebApplication({
           redirectUri,
           openCloudUrl: configStore.serverUrl,
           lookupResource,
+          pickFile,
           userId: userStore.user?.id,
           roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
           searchUsers,
@@ -139,6 +206,7 @@ export default defineWebApplication({
             redirectUri,
             openCloudUrl: configStore.serverUrl,
             lookupResource,
+            pickFile,
             userId: userStore.user?.id,
             space: panelSpace(context),
             directory: spaceDirectory,

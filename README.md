@@ -3,9 +3,9 @@
 OpenCloud-Web-Extension (App-Id `matrix-chat`), die einen Matrix-Chat in OpenCloud einbindet. Die
 Benutzer melden sich mit ihrem OpenCloud-Konto an, ohne ein Passwort einzugeben.
 
-**Stand:** Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben, Direktnachrichten per Namenssuche
-und Chat-Tab für Projekt-Spaces. Dateien und Benachrichtigungen folgen in späteren Phasen, siehe
-[Grenzen](#grenzen).
+**Stand:** Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben, Direktnachrichten per Namenssuche,
+Chat-Tab für Projekt-Spaces und Dateiverweise. Benachrichtigungen folgen in einer späteren Phase,
+siehe [Grenzen](#grenzen).
 
 - Homeserver, Element Web und der Keycloak-Client kommen aus
   [protronic/opencloud-compose](https://github.com/protronic/opencloud-compose) (Verzeichnis
@@ -69,6 +69,22 @@ und Chat-Tab für Projekt-Spaces. Dateien und Benachrichtigungen folgen in spät
   Nachrichten zeigen ihren aktuellen Text mit dem Hinweis „bearbeitet“.
 - **Schreiben** von Textnachrichten: Enter sendet, Umschalt+Enter beginnt eine neue Zeile. Die
   Nachricht erscheint sofort; schlägt das Senden fehl, lässt sie sich erneut senden oder verwerfen.
+- **„Im Chat teilen“** für Dateien und Ordner, auch für eine Mehrfachauswahl: Der Dialog lässt einen
+  Raum auswählen und einen optionalen Text eingeben. In einem Projekt-Space ist der vorhandene Raum
+  des Space vorausgewählt. Pro Ressource entsteht eine Nachricht in Auswahlreihenfolge, der Text
+  steht an der ersten Nachricht.
+- **Dateien im Schreibfeld anhängen:** Der Knopf „Datei aus OpenCloud anhängen“ öffnet die
+  Dateiauswahl von OpenCloud. Ausgewählte Dateien erscheinen als Liste über dem Feld, mit Name und
+  Möglichkeit zum Entfernen. Die Auswahl lässt sich mehrfach öffnen; dieselbe Datei kommt nicht
+  doppelt in die Liste. Gesendet wird auch ohne Text: Je Datei entsteht eine Nachricht in
+  Listenreihenfolge, der Text steht an der ersten Nachricht. Ein Fehlschlag hält die übrigen
+  Dateien nicht auf; die fehlgeschlagene Nachricht lässt sich wie bisher erneut senden oder
+  verwerfen. In der Ansicht „Chat“ startet die Auswahl im persönlichen Space, im Tab der
+  Seitenleiste im aktuellen Space.
+- **Dateikarten und Vorschau:** Im Verlauf zeigt eine Karte die Datei oder den Ordner mit einem
+  permanenten Link nach OpenCloud. Die App schlägt Name und Art über Graph nach; ohne Zugriff zeigt
+  sie einen Hinweis. In der Raumliste nennt die Vorschau den in der Nachricht gespeicherten
+  Dateinamen.
 - **Verweis auf Element Web**, wenn dessen Adresse konfiguriert ist: „Element öffnen“ allgemein
   und „In Element öffnen“ je Raum (`<elementWebUrl>/#/room/<Raum-Id>`), jeweils in einem neuen Tab.
 - **Zustände** mit verständlichem Hinweis: nicht konfiguriert, nicht angemeldet, lädt, Homeserver
@@ -175,9 +191,19 @@ sich die App dort selbst (ohne Secret).
 - **Suche mit den Regeln des Teilen-Dialogs.** Die Mindestlänge kommt aus der Capability
   `files_sharing.search_min_length`, anderenfalls gelten 3 Zeichen. Anführungszeichen im
   Suchbegriff werden entfernt, damit die Graph-Suchanfrage wohlgeformt bleibt.
-- **Keine Dateien im Chat:** weder hochladen noch anhängen noch teilen. Bilder, Dateien, Audio,
-  Video, Standorte, Sticker und Umfragen erscheinen als einzeiliger Hinweis („wird hier nicht
-  angezeigt“).
+- **Kein Upload, keine Rechteänderung.** Die App teilt Dateien ausschließlich als Verweise, lädt
+  sie nicht zum Homeserver hoch und liest ihren Inhalt nicht. Rechte und Freigaben bleiben in
+  OpenCloud; die App ändert sie nicht.
+- **Zugriff entscheidet OpenCloud.** Empfänger ohne Zugriff sehen keine Dateidaten, sondern nur den
+  in der Nachricht gespeicherten Namen und den Hinweis „Kein Zugriff oder nicht mehr vorhanden“;
+  die Karte verschafft keinen Zugriff auf die Datei.
+- **Grenzen der Dateiauswahl im Schreibfeld:** Sie liefert pro Öffnen eine Datei, keine Ordner und
+  keine Mehrfachauswahl. Mehrere Dateien lassen sich nacheinander anhängen; Ordner gibt es nur über
+  „Im Chat teilen“.
+- **Name im Verweis:** Der in der Matrix-Nachricht gespeicherte Name ist der Name zum Zeitpunkt des
+  Teilens und für alle Mitglieder des Raums lesbar, auch für Mitglieder ohne Zugriff auf die Datei.
+- **Andere Nachrichtenarten:** Bilder, native Matrix-Dateianhänge, Audio, Video, Standorte, Sticker
+  und Umfragen erscheinen weiterhin als einzeiliger Hinweis („wird hier nicht angezeigt“).
 - **Keine Benachrichtigungen** außerhalb der Ansicht; den Ungelesen-Zähler gibt es nur in der
   Raumliste.
 - **Keine Räume für Freigaben oder persönliche Spaces.**
@@ -195,7 +221,32 @@ sich die App dort selbst (ohne Secret).
   Minuten, bricht sie mit einem Hinweis ab.
 - Verweigert der Browser `localStorage`, gilt die Sitzung nur bis zum Neuladen der Seite.
 
-Dateien und Benachrichtigungen sind für spätere Phasen geplant (`matrix/PLAN.md`).
+## Dateiverweise im Nachrichtenformat
+
+Dateien und Ordner werden als Matrix-Textnachrichten (`m.room.message` mit `msgtype: "m.text"`)
+gesendet. Das Feld `eu.opencloud.file` trägt die geprüfte Referenz; `kind` ist `"file"` oder
+`"folder"`:
+
+```json
+{
+  "msgtype": "m.text",
+  "body": "Bitte prüfen\nReport.pdf\nhttps://cloud.example.org/f/storage$space!report",
+  "eu.opencloud.file": {
+    "id": "storage$space!report",
+    "name": "Report.pdf",
+    "kind": "file"
+  }
+}
+```
+
+Ohne optionalen Text besteht `body` aus `<Name>\n<Basisadresse>/f/<Id>`, mit nicht leerem Text aus
+`<Text>\n<Name>\n<Basisadresse>/f/<Id>`. Ein `formatted_body` gibt es nicht. Die Basisadresse ist
+die von OpenCloud Web; der permanente Link lautet `<Basisadresse>/f/<Id>`.
+
+Weil die Nachricht `m.text` ist und der Link im `body` steht, zeigt Element Web sie als Text mit
+Link. Die App erkennt auch permanente Links des eigenen OpenCloud in normalen Textnachrichten;
+Adressen fremder Ursprünge werden nicht zu Karten. Beim Öffnen einer Karte baut die App die Adresse
+stets aus der eigenen Basisadresse und der geprüften Id neu, niemals aus einer Nachricht.
 
 ## Entwicklung
 
@@ -234,7 +285,10 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
 - `runtime.ts` bildet die Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des
   Themes, Router mit der Route im Fragment.
 - Optionen in der Query der Seite: `lang`, `theme=dark`, `homeserverUrl`, `elementWebUrl`, `user`,
-  `searchMinLength`.
+  `searchMinLength`. Weitere Optionen für den Tab und den Dialog „Im Chat teilen“ siehe `runtime.ts`.
+  `pickFile=<JSON-Array>` bildet die Dateiauswahl nach: Objekte liefern nacheinander Ressourcen,
+  `null` bricht ab und `"error"` lässt die Auswahl fehlschlagen; die Aufrufe stehen in
+  `window.__harnessPickFileCalls`. Ohne die Option gibt es keinen Knopf.
 - `tests/mocks/homeserver.ts` ist ein nachgebildeter Homeserver: der OIDC-Server von Tuwunel
   (Registrierung, Anmeldung, Token, Widerruf), `/sync` und die Endpunkte des Chats. Die
   Unit-Tests verwenden ihn als `fetch`, die Browser-Tests beantworten damit die Anfragen der Seite
@@ -242,6 +296,12 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
 - `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche ab. Die Fixture `directory`
   beantwortet damit Anfragen an `/graph/v1.0/users` am Harness-Ursprung; `runtime.ts` stellt der
   Ansicht dieselbe Suche wie OpenCloud über `fetch` bereit.
+- `tests/mocks/driveItems.ts` bildet Graph-Ressourcen für Dateikarten ab. Die Fixture `files`
+  beantwortet deren DriveItem-Aufrufe; `runtime.ts` stellt den zwischengespeicherten Lookup für
+  Ansicht und Tab bereit.
+- Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat teilen“ zeigen. Die
+  Browser-Tests in `tests/harness/` prüfen Dateikarten und das Teilen; das Anhängen im Schreibfeld
+  prüft `tests/harness/attach.spec.ts`.
 - Gemeinsame Regeln aller Browser-Tests (`fixtures.ts`): keine Anfragen an fremde Server, keine
   Fehler in der Konsole.
 
@@ -288,10 +348,12 @@ Gebaut und ausgerollt wird die Extension in
    https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html
    ```
 
-6. **CSP** (`config/opencloud/csp.yaml`): Der Homeserver steht bereits unter `connect-src`. Mehr
-   braucht die App nach dem Stand des Codes nicht: Skripte, Styles und Icons kommen von OpenCloud
-   selbst, Anfragen gehen nur an den Homeserver, das Popup ist ein eigenes Fenster und kein
-   Frame. Das ist am Demo-Stack zu prüfen (keine CSP-Meldung in der Konsole).
+6. **CSP** (`config/opencloud/csp.yaml`): Der Homeserver steht unter `connect-src`. Skripte, Styles
+   und Icons kommen von OpenCloud selbst; Anfragen gehen an den Homeserver und für Graph an den
+   eigenen OpenCloud-Ursprung. Das Anmeldefenster ist ein eigenes Popup. Die Dateiauswahl bettet
+   die Dateien-App von OpenCloud dagegen in einem iframe desselben Ursprungs ein; die Standard-CSP
+   erlaubt das mit `frame-src 'self'` (opencloud v9.3.0, `services/proxy/pkg/config/csp.yaml`). Das
+   ist am Demo-Stack zu prüfen (keine CSP-Meldung in der Konsole).
 
 ## Am Demo-Stack zu prüfen
 
@@ -365,6 +427,25 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Ein entferntes Mitglied ist nach dem Öffnen des Tabs durch einen Verwalter nicht mehr im Raum.
 - [ ] Element Web zeigt den Raum unter demselben Alias.
 - [ ] Die Konsole zeigt keine CSP-Meldung.
+
+**Dateien**
+
+- [ ] „Im Chat teilen“ funktioniert auf einer Datei und auf einem Ordner; in einem Projekt-Space ist
+      der Raum des Space vorausgewählt.
+- [ ] Die Karte öffnet die Datei in OpenCloud; ein Mitglied ohne Zugriff sieht den Hinweis „Kein
+      Zugriff oder nicht mehr vorhanden“.
+- [ ] Das Anhängen über das Schreibfeld funktioniert mit einer und mit mehreren Dateien.
+- [ ] Element Web zeigt dieselbe Nachricht als Text mit Link.
+- [ ] Eine Nachricht mit einem Link auf eine fremde Adresse wird nicht zur Karte.
+- [ ] Beim Teilen, Anhängen und Öffnen von Dateikarten zeigt die Konsole keine CSP-Meldung.
+- [ ] Der Auswahl-Dialog lädt ohne CSP-Meldung; der iframe desselben Ursprungs ist durch
+      `frame-src 'self'` erlaubt.
+- [ ] Eine Datei aus „Mit mir geteilt“ lässt sich auswählen beziehungsweise teilen und anschließend
+      öffnen.
+- [ ] Für ein Mitglied ohne Zugriff ist festgehalten, welchen HTTP-Status OpenCloud tatsächlich
+      antwortet, und die Karte zeigt dadurch den Hinweis ohne Zugriff.
+- [ ] Die Auswahl startet in der Ansicht „Chat“ im persönlichen Space und im Tab der Seitenleiste im
+      aktuellen Space.
 
 **Aussehen**
 

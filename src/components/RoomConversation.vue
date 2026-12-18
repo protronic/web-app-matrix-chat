@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import type {PickAttachment} from '../files/attach';
+import type {FileReference} from '../files/reference';
 import type {Timeline} from '../matrix/types';
 import type {FileCardContext} from './FileCard.vue';
 import MessageComposer from './MessageComposer.vue';
@@ -16,18 +18,24 @@ withDefaults(
     elementRoomUrl?: string;
     /** OpenCloud address and resource lookup for file cards, if available. */
     fileCards?: FileCardContext;
+    /** Opens the host file picker, if the host provides one. */
+    pickFile?: PickAttachment;
     now: number;
   }>(),
   {showBack: true},
 );
 
-defineEmits<{
+const emit = defineEmits<{
   loadOlder: [];
-  send: [text: string];
+  send: [text: string, attachments: FileReference[]];
   retry: [messageId: string];
   discard: [messageId: string];
   read: [];
 }>();
+
+function forwardSend(text: string, attachments: FileReference[]) {
+  emit('send', text, attachments);
+}
 </script>
 
 <template>
@@ -93,7 +101,11 @@ defineEmits<{
       @discard="$emit('discard', $event)"
       @read="$emit('read')"
     />
-    <message-composer :key="timeline.roomId" @send="$emit('send', $event)" />
+    <message-composer
+      :key="timeline.roomId"
+      :pick-file="pickFile"
+      @send="forwardSend"
+    />
   </section>
 </template>
 

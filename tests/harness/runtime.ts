@@ -5,19 +5,37 @@ import {createGettext} from 'vue3-gettext';
 import translations from '../../l10n/translations.json';
 import type {ShareResult} from '../../src/components/ShareToChat.vue';
 import {parseChatConfig} from '../../src/config';
+import type {PickFile} from '../../src/files/attach';
 import {cachedResourceLookup, graphResourceLookup} from '../../src/files/lookup';
 import {
   FILE_REFERENCE_FIELD,
   readFileReference,
   type FileReference,
 } from '../../src/files/reference';
+import type {ShareResourceLike} from '../../src/files/share';
 import {graphSpaceDirectory, type GraphGet} from '../../src/space/graphDirectory';
 import {graphUserSearch} from '../../src/ui/userSearch';
 import {themes} from './themes';
 
+declare global {
+  interface Window {
+    /** Options of every mocked file-picker call, in call order. */
+    __harnessPickFileCalls: Array<{spaceId?: string}>;
+  }
+}
+
+export type HarnessPickFileResult = ShareResourceLike | null | 'error';
+
 /**
  * What a test can set through the address of the harness page. Later parts
  * (app configuration, mocked homeserver, signed-in user) add their options here.
+ *
+ * `?pickFile=<JSON array>` enables the mocked OpenCloud file picker. Each click
+ * consumes one entry: an object is returned as the picked resource, `null` cancels
+ * and the string `"error"` rejects. An exhausted sequence cancels as well. Calls
+ * are recorded in `window.__harnessPickFileCalls`, including the optional spaceId.
+ * Without this query the view and space panel receive no pickFile prop and show
+ * no attach button.
  */
 export type HarnessOptions = {
   /** Language of the interface (`?lang=de`), English by default. */
@@ -42,6 +60,8 @@ export type HarnessOptions = {
   spaceDriveType: string;
   /** Checked file references for the share dialog (`?refs=<JSON array>`). */
   references: FileReference[];
+  /** Sequential mocked picker results; null means that no picker is provided. */
+  pickFile: HarnessPickFileResult[] | null;
 };
 
 const defaultReference: FileReference = {
@@ -62,6 +82,24 @@ function readShareReferences(raw: string | null): FileReference[] {
       if (reference) references.push(reference);
     }
     return references;
+  } catch {
+    return [];
+  }
+}
+
+/** A present but malformed picker option enables a picker which only cancels. */
+function readPickFileResults(raw: string | null): HarnessPickFileResult[] | null {
+  if (raw === null) return null;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((candidate): HarnessPickFileResult => {
+      if (candidate === null || candidate === 'error') return candidate;
+      if (typeof candidate === 'object' && !Array.isArray(candidate)) {
+        return candidate as ShareResourceLike;
+      }
+      return null;
+    });
   } catch {
     return [];
   }
@@ -88,6 +126,7 @@ export function readHarnessOptions(search: string): HarnessOptions {
     spaceName: params.get('spaceName') ?? 'Project',
     spaceDriveType: params.get('spaceDriveType') ?? 'project',
     references: readShareReferences(params.get('refs')),
+    pickFile: readPickFileResults(params.get('pickFile')),
   };
 }
 
@@ -156,6 +195,22 @@ export function mountInRuntime(
     fetchGraph(path, requestOptions, 'space directory'),
   );
   const lookupResource = cachedResourceLookup(graphResourceLookup(graphGet));
+
+  window.__harnessPickFileCalls = [];
+  let pickIndex = 0;
+  const pickFile: PickFile | undefined =
+    options.pickFile === null
+      ? undefined
+      : async (pickOptions) => {
+          const call: {spaceId?: string} = {};
+          if (pickOptions?.spaceId !== undefined) call.spaceId = pickOptions.spaceId;
+          window.__harnessPickFileCalls.push(call);
+          const result = options.pickFile?.[pickIndex] ?? null;
+          pickIndex += 1;
+          if (result === 'error') throw new Error('The mocked file picker failed');
+          return result;
+        };
+
   const router = createRouter({
     history: createWebHashHistory(),
     routes: [
@@ -171,6 +226,7 @@ export function mountInRuntime(
           ...(options.panel === 'space'
             ? {
                 lookupResource,
+                ...(pickFile ? {pickFile} : {}),
                 space: {id: options.spaceId, name: options.spaceName},
                 directory: spaceDirectory,
               }
@@ -189,6 +245,7 @@ export function mountInRuntime(
                 }
               : {
                   lookupResource,
+                  ...(pickFile ? {pickFile} : {}),
                   roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
                   searchUsers,
                   searchMinLength: options.searchMinLength,

@@ -5,7 +5,13 @@ import type {ChatSession} from '../auth/session';
 import {useChatSession} from '../composables/useChatSession';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
+import {
+  pickAttachment,
+  sendAttachments,
+  type PickFile,
+} from '../files/attach';
 import type {ResourceLookup} from '../files/lookup';
+import type {FileReference} from '../files/reference';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import {createSpaceChat, emptySpaceChatState, type SpaceChat} from '../space/spaceChat';
@@ -23,6 +29,8 @@ const props = defineProps<{
   openCloudUrl: string;
   /** Lookup of OpenCloud resources for file cards, if the host provides it. */
   lookupResource?: ResourceLookup;
+  /** Opens the OpenCloud file picker in the current space, if the host provides it. */
+  pickFile?: PickFile;
   /** Null while the host is not showing a single project-space selection. */
   space: {id: string; name: string} | null;
   directory: SpaceDirectory;
@@ -132,6 +140,26 @@ const selectedRoomElementUrl = computed(() =>
     ? elementRoomUrl(elementWebUrl.value, panel.value.roomId)
     : undefined,
 );
+
+/** The sidebar tab starts the picker in the space whose chat it shows. */
+async function composerPickFile(): Promise<FileReference | null> {
+  const pickFile = props.pickFile;
+  const space = props.space;
+  if (!pickFile || !space) return null;
+  return pickAttachment(props.openCloudUrl, pickFile, {spaceId: space.id});
+}
+
+/** Captures the open room before the asynchronous batch starts. */
+function sendMessage(text: string, attachments: FileReference[]) {
+  const client = chatClient.value;
+  const roomId = timeline.value?.roomId;
+  if (!client || !roomId) return;
+  if (attachments.length === 0) {
+    client.sendText(text);
+    return;
+  }
+  void sendAttachments(client, roomId, text, attachments);
+}
 
 function setUp() {
   void spaceChat.value?.setUp();
@@ -432,10 +460,11 @@ onBeforeUnmount(() => {
           :peer-without-account="timeline.peerWithoutAccount"
           :element-room-url="selectedRoomElementUrl"
           :file-cards="fileCards"
+          :pick-file="pickFile ? composerPickFile : undefined"
           :show-back="false"
           :now="now"
           @load-older="chatClient?.loadOlder()"
-          @send="chatClient?.sendText($event)"
+          @send="sendMessage"
           @retry="chatClient?.retry($event)"
           @discard="chatClient?.discard($event)"
           @read="chatClient?.markRead()"
@@ -564,6 +593,10 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem 0.75rem;
+}
+
+.matrix-chat-space-member :deep(.matrix-chat-composer-row) {
+  flex-wrap: wrap;
 }
 
 .matrix-chat-space-member :deep(.matrix-chat-composer-input) {
