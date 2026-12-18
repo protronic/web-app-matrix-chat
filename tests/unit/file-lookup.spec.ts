@@ -76,8 +76,8 @@ describe('graphResourceLookup', () => {
     await lookup(rootId);
     await lookup(id);
     expect(mock.requests).toEqual([
-      `/graph/v1beta1/drives/${encodeURIComponent(rootId)}/items/${encodeURIComponent(rootId)}`,
-      `/graph/v1beta1/drives/${encodeURIComponent('storage$space')}/items/${encodeURIComponent(id)}`,
+      `/graph/v1.0/drives/${encodeURIComponent(rootId)}/items/${encodeURIComponent(rootId)}`,
+      `/graph/v1.0/drives/${encodeURIComponent('storage$space')}/items/${encodeURIComponent(id)}`,
     ]);
   });
 
@@ -89,7 +89,7 @@ describe('graphResourceLookup', () => {
       kind: 'folder',
     });
     expect(get).toHaveBeenCalledWith(
-      `graph/v1beta1/drives/${encodeURIComponent(rootId)}/items/${encodeURIComponent(rootId)}`,
+      `graph/v1.0/drives/${encodeURIComponent(rootId)}/items/${encodeURIComponent(rootId)}`,
       undefined,
     );
   });
@@ -125,6 +125,14 @@ describe('graphResourceLookup', () => {
         status: 'no-access',
       });
     }
+  });
+
+  it('maps a 400 response to unknown instead of no-access', async () => {
+    const mock = createMockDriveItems();
+    mock.setStatus(id, 400);
+    await expect(graphResourceLookup(mockGraphGet(mock))(id)).resolves.toEqual({
+      status: 'unknown',
+    });
   });
 
   it('maps 500, network failures and non-numeric error statuses to unknown', async () => {
@@ -191,11 +199,24 @@ describe('graphResourceLookup', () => {
     mock.setItem(id, {name: 'Report.pdf', kind: 'file'});
     const response = mock.respond({
       method: 'GET',
-      url: `https://directory.invalid/graph/v1beta1/drives/${encodeURIComponent('storage$other')}/items/${encodeURIComponent(id)}`,
+      url: `https://directory.invalid/graph/v1.0/drives/${encodeURIComponent('storage$other')}/items/${encodeURIComponent(id)}`,
     });
     expect(response.status).toBe(404);
     expect(response.headers['Content-Type']).toBe('application/json');
     expect(JSON.parse(response.body)).toHaveProperty('error.code', 'itemNotFound');
+  });
+
+  it('answers the legacy v1beta1 item path like the real server', () => {
+    const mock = createMockDriveItems();
+    mock.setItem(id, {name: 'Report.pdf', kind: 'file'});
+    const response = mock.respond({
+      method: 'GET',
+      url: `https://directory.invalid/graph/v1beta1/drives/${encodeURIComponent('storage$space')}/items/${encodeURIComponent(id)}`,
+    });
+    expect(response.status).toBe(400);
+    expect(response.body).toBe(
+      '{"error":{"code":"invalidRequest","message":"id does not belong to a share jail"}}',
+    );
   });
 });
 

@@ -109,14 +109,15 @@ export const test = base.extend<HarnessFixtures>({
     await use(spaces);
   },
   // Depending on `spaces` registers this route after its Graph catch-all, so
-  // DriveItem requests are answered here even when a test uses both fixtures.
+  // DriveItem requests, including the rejected legacy path, are answered here
+  // even when a test uses both fixtures.
   files: async (
     {context, baseURL, spaces: _spaces, externalRequests: _externalRequests},
     use,
   ) => {
     const files = createMockDriveItems();
     const harnessOrigin = new URL(baseURL).origin;
-    await context.route('**/graph/v1beta1/drives/*/items/*', async (route) => {
+    await context.route(/\/graph\/v1(?:\.0|beta1)\/drives\/[^/]+\/items\/[^/]+/, async (route) => {
       const request = route.request();
       const url = new URL(request.url());
       if (url.origin !== harnessOrigin) return route.fallback();

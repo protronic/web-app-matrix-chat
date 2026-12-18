@@ -82,6 +82,8 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   an `global.files.sidebar` in `src/index.ts`). `src/ui/spacePanel.ts` entscheidet, für welche
   Auswahl er erscheint; `src/composables/useChatSession.ts` teilt Sitzung und Anmeldung zwischen
   Ansicht und Tab. `pickFile` kommt als Prop an, die Auswahl startet im aktuellen Space.
+  Im schmalen Tab steht das Eingabefeld in voller Breite über einer eigenen Zeile mit den Knöpfen
+  für Anhang und Senden.
 - `src/components/ShareToChat.vue`: Inhalt des Dialogs „Im Chat teilen“, vom Host per
   `dispatchModal` geöffnet und lazy geladen. Die Erweiterung `action` in `src/index.ts` registriert
   ihn an `global.files.context-actions` und `global.files.batch-actions`.

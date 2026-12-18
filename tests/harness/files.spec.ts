@@ -135,6 +135,37 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
+test('shows the new name after a rename when the room is loaded again', async ({
+  page,
+  homeserver,
+  files,
+  baseURL,
+}) => {
+  const origin = originOf(baseURL);
+  files.setItem(fileId, {name: 'notiz.txt', kind: 'file'});
+  homeserver.addRoom({
+    id: roomId,
+    name: 'Alpha',
+    events: [referenceEvent(origin, {id: fileId, name: 'notiz.txt', kind: 'file'})],
+  });
+  await page.goto(`${chatUrl()}#/${roomId}`);
+  await signIn(page);
+
+  await expect(card(page, fileId)).toHaveAttribute('data-state', 'found');
+  await expect(cardName(page, fileId)).toHaveText('notiz.txt');
+  expect(files.requests).toHaveLength(1);
+
+  files.setItem(fileId, {name: 'notiz-umbenannt.txt', kind: 'file'});
+  await page.reload();
+
+  await expect(card(page, fileId)).toHaveAttribute('data-state', 'found');
+  await expect(cardName(page, fileId)).toHaveText('notiz-umbenannt.txt');
+  expect(files.requests).toHaveLength(2);
+  for (const request of files.requests) {
+    expect(request).toMatch(/^\/graph\/v1\.0\/drives\/[^/]+\/items\/[^/]+$/);
+  }
+});
+
 test('keeps the message name and safe link on 404 and 500', async ({
   page,
   homeserver,
@@ -200,6 +231,32 @@ test('shows text and a card for a recognised permanent link', async ({
   await expect(text).toContainText('please');
   await expect(text.getByRole('link', {name: link, exact: true})).toHaveAttribute('href', link);
   expect(files.requests).toHaveLength(1);
+});
+
+test('cards a bare permanent link with the current file name', async ({
+  page,
+  homeserver,
+  files,
+  baseURL,
+}) => {
+  const origin = originOf(baseURL);
+  const link = `${origin}/f/${fileId}`;
+  files.setItem(fileId, {name: 'Bare link report.pdf', kind: 'file'});
+  homeserver.addRoom({
+    id: roomId,
+    name: 'Alpha',
+    members: {[bob]: 'Bob'},
+    events: [{sender: bob, body: link}],
+  });
+  await page.goto(`${chatUrl()}#/${roomId}`);
+  await signIn(page);
+
+  await expect(card(page, fileId)).toHaveAttribute('data-state', 'found');
+  await expect(cardName(page, fileId)).toHaveText('Bare link report.pdf');
+  await expect(cardOpen(page, fileId)).toHaveAttribute('href', link);
+  expect(files.requests).toEqual([
+    `/graph/v1.0/drives/${encodeURIComponent('storage$space')}/items/${encodeURIComponent(fileId)}`,
+  ]);
 });
 
 test('does not card a foreign link and rebuilds every card link from our origin', async ({
@@ -389,7 +446,7 @@ test('keeps the history at its end when a card grows after lookup', async ({
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
-  await page.route('**/graph/v1beta1/drives/*/items/*', async (route) => {
+  await page.route('**/graph/v1.0/drives/*/items/*', async (route) => {
     await held;
     await route.fallback().catch(() => {});
   });

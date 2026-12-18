@@ -82,9 +82,9 @@ siehe [Grenzen](#grenzen).
   verwerfen. In der Ansicht „Chat“ startet die Auswahl im persönlichen Space, im Tab der
   Seitenleiste im aktuellen Space.
 - **Dateikarten und Vorschau:** Im Verlauf zeigt eine Karte die Datei oder den Ordner mit einem
-  permanenten Link nach OpenCloud. Die App schlägt Name und Art über Graph nach; ohne Zugriff zeigt
-  sie einen Hinweis. In der Raumliste nennt die Vorschau den in der Nachricht gespeicherten
-  Dateinamen.
+  permanenten Link nach OpenCloud. Die App schlägt Name und Art über
+  `GET /graph/v1.0/drives/<Drive-Id>/items/<Id>` nach; ohne Zugriff zeigt sie einen Hinweis. In der
+  Raumliste nennt die Vorschau den in der Nachricht gespeicherten Dateinamen.
 - **Verweis auf Element Web**, wenn dessen Adresse konfiguriert ist: „Element öffnen“ allgemein
   und „In Element öffnen“ je Raum (`<elementWebUrl>/#/room/<Raum-Id>`), jeweils in einem neuen Tab.
 - **Zustände** mit verständlichem Hinweis: nicht konfiguriert, nicht angemeldet, lädt, Homeserver
@@ -296,9 +296,10 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
 - `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche ab. Die Fixture `directory`
   beantwortet damit Anfragen an `/graph/v1.0/users` am Harness-Ursprung; `runtime.ts` stellt der
   Ansicht dieselbe Suche wie OpenCloud über `fetch` bereit.
-- `tests/mocks/driveItems.ts` bildet Graph-Ressourcen für Dateikarten ab. Die Fixture `files`
-  beantwortet deren DriveItem-Aufrufe; `runtime.ts` stellt den zwischengespeicherten Lookup für
-  Ansicht und Tab bereit.
+- `tests/mocks/driveItems.ts` bildet Graph-Ressourcen für Dateikarten ab. Wie der reale Server
+  beantwortet der Mock `GET /graph/v1beta1/drives/<Drive-Id>/items/<Id>` mit HTTP 400
+  (`id does not belong to a share jail`). Die Fixture `files` beantwortet deren DriveItem-Aufrufe;
+  `runtime.ts` stellt den zwischengespeicherten Lookup für Ansicht und Tab bereit.
 - Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat teilen“ zeigen. Die
   Browser-Tests in `tests/harness/` prüfen Dateikarten und das Teilen; das Anhängen im Schreibfeld
   prüft `tests/harness/attach.spec.ts`.

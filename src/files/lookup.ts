@@ -61,7 +61,7 @@ export function graphResourceLookup(get: GraphGet): ResourceLookup {
       if (!isResourceId(id) || signal?.aborted) return unknownResult();
       const separator = id.indexOf('!');
       const driveId = separator === -1 ? id : id.slice(0, separator);
-      const path = `graph/v1beta1/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(id)}`;
+      const path = `graph/v1.0/drives/${encodeURIComponent(driveId)}/items/${encodeURIComponent(id)}`;
       const answer = await get(path, options);
       if (signal?.aborted) return unknownResult();
       return driveItemResult(answer);

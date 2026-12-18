@@ -590,7 +590,7 @@ onBeforeUnmount(() => {
 }
 
 .matrix-chat-space-member :deep(.matrix-chat-composer) {
-  flex-wrap: wrap;
+  flex: none;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem 0.75rem;
 }
@@ -599,8 +599,10 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
 }
 
+/* Give the input its own visual row without changing the DOM keyboard order. */
 .matrix-chat-space-member :deep(.matrix-chat-composer-input) {
-  flex-basis: 10rem;
+  order: -1;
+  flex-basis: 100%;
 }
 
 .matrix-chat-space-member :deep(.matrix-chat-composer-send) {

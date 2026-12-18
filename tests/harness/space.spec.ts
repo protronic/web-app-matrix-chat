@@ -1,4 +1,4 @@
-import type {Page} from '@playwright/test';
+import type {Locator, Page} from '@playwright/test';
 import type {MockHomeserver} from '../mocks/homeserver';
 import type {MockSpaceDirectory, MockSpaceMember} from '../mocks/spaceDirectory';
 import {
@@ -19,6 +19,12 @@ const former = '@former:matrix.example.org';
 const panelUrl = (options: Record<string, string> = {}) =>
   chatUrl({panel: 'space', spaceId, spaceName: 'Project', ...options});
 const panel = (page: Page) => page.getByTestId('matrix-chat-space-panel');
+
+async function layoutBox(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('Expected the element to have a layout box');
+  return box;
+}
 
 function configureSpaces(spaces: MockSpaceDirectory, members: MockSpaceMember[]) {
   for (const [id, username] of [
@@ -404,4 +410,125 @@ test('stops the panel client on sign-out', async ({page, homeserver, spaces}) =>
   const count = syncRequests();
   await page.waitForTimeout(400);
   expect(syncRequests()).toBe(count);
+});
+
+test('lays out the composer in two unclipped rows in a 350 px panel', async ({
+  page,
+  homeserver,
+  spaces,
+}) => {
+  configureSpaces(spaces, [{userId: 'alice-id', role: 'manager'}]);
+  homeserver.addRoom({id: '!layout:x', alias, name: 'Project', creator: alice, roomVersion: '12'});
+  await page.setViewportSize({width: 352, height: 400});
+  await page.goto(
+    panelUrl({
+      pickFile: JSON.stringify([
+        {
+          id: 'storage$space!layout-one',
+          name: 'A very long project document name that must be shortened in the narrow sidebar.pdf',
+          isFolder: false,
+        },
+        {
+          id: 'storage$space!layout-two',
+          name: 'Another equally long project document name for checking wrapping in the sidebar.pdf',
+          isFolder: false,
+        },
+      ]),
+    }),
+  );
+  await signInToChat(page);
+  await expect(panel(page)).toHaveAttribute('data-state', 'member');
+
+  const composer = page.getByTestId('matrix-chat-composer');
+  const input = page.getByRole('textbox', {name: 'Message', exact: true});
+  const hint = page.getByText('Enter sends the message, Shift+Enter starts a new line.', {
+    exact: true,
+  });
+  const attach = page.getByTestId('matrix-chat-composer-attach');
+  const send = page.getByTestId('matrix-chat-composer-send');
+  const attachmentList = page.getByTestId('matrix-chat-composer-attachments');
+  const attachments = page.getByTestId('matrix-chat-composer-attachment');
+  await expect(composer).toBeVisible();
+  await expect(attach).toBeVisible();
+  const historyHeightBefore = (await layoutBox(page.getByTestId('matrix-chat-history'))).height;
+
+  await attach.click();
+  await expect(attachments).toHaveCount(1);
+  await attach.click();
+  await expect(attachments).toHaveCount(2);
+
+  const panelBox = await layoutBox(panel(page));
+  const composerBox = await layoutBox(composer);
+  expect(panelBox.width).toBe(350);
+  expect(composerBox.width).toBe(350);
+  const content = await composer.evaluate((element) => {
+    const style = getComputedStyle(element);
+    const bounds = element.getBoundingClientRect();
+    const left =
+      bounds.left + Number.parseFloat(style.borderLeftWidth) + Number.parseFloat(style.paddingLeft);
+    const right =
+      bounds.right -
+      Number.parseFloat(style.borderRightWidth) -
+      Number.parseFloat(style.paddingRight);
+    return {left, right, width: right - left};
+  });
+  const inputBox = await layoutBox(input);
+  expect(inputBox.width).toBeGreaterThanOrEqual(content.width - 2);
+  expect(inputBox.width).toBeGreaterThan(250);
+  expect(inputBox.x).toBeGreaterThanOrEqual(content.left - 1);
+  expect(inputBox.x + inputBox.width).toBeLessThanOrEqual(content.right + 1);
+
+  await expect(hint).toBeVisible();
+  const hintBox = await layoutBox(hint);
+  expect(hintBox.y).toBeGreaterThanOrEqual(inputBox.y + inputBox.height);
+  expect(hintBox.x).toBeGreaterThanOrEqual(panelBox.x);
+  expect(hintBox.x + hintBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+  expect(hintBox.y).toBeGreaterThanOrEqual(panelBox.y);
+  expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(panelBox.y + panelBox.height);
+  expect(hintBox.y + hintBox.height).toBeLessThanOrEqual(400);
+
+  await expect(send).toBeVisible();
+  await expect(send).toBeEnabled();
+  const attachBox = await layoutBox(attach);
+  const sendBox = await layoutBox(send);
+  for (const buttonBox of [attachBox, sendBox]) {
+    expect(buttonBox.y).toBeGreaterThanOrEqual(hintBox.y + hintBox.height);
+    expect(buttonBox.x).toBeGreaterThanOrEqual(panelBox.x);
+    expect(buttonBox.x + buttonBox.width).toBeLessThanOrEqual(panelBox.x + panelBox.width);
+    expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(panelBox.y + panelBox.height);
+    expect(buttonBox.y + buttonBox.height).toBeLessThanOrEqual(400);
+  }
+  expect(attachBox.x).toBeLessThan(content.left + 2);
+  expect(sendBox.x + sendBox.width).toBeGreaterThan(content.right - 2);
+
+  const composerMetrics = await composer.evaluate((element) => ({
+    flexShrink: getComputedStyle(element).flexShrink,
+    clientHeight: element.clientHeight,
+    scrollHeight: element.scrollHeight,
+  }));
+  expect(composerMetrics.flexShrink).toBe('0');
+  expect(composerMetrics.scrollHeight).toBeLessThanOrEqual(composerMetrics.clientHeight + 1);
+
+  const listMetrics = await attachmentList.evaluate((element) => ({
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(listMetrics.scrollWidth).toBeLessThanOrEqual(listMetrics.clientWidth + 1);
+  for (let index = 0; index < 2; index += 1) {
+    const attachment = attachments.nth(index);
+    await expect(attachment).toBeVisible();
+    const attachmentBox = await layoutBox(attachment);
+    expect(attachmentBox.x).toBeGreaterThanOrEqual(content.left - 1);
+    expect(attachmentBox.x + attachmentBox.width).toBeLessThanOrEqual(content.right + 1);
+    const remove = attachment.getByTestId('matrix-chat-composer-attachment-remove');
+    await expect(remove).toBeVisible();
+    const removeBox = await layoutBox(remove);
+    expect(removeBox.x + removeBox.width).toBeLessThanOrEqual(content.right + 1);
+    const name = attachment.locator('.matrix-chat-composer-attachment-name');
+    expect(await name.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  }
+
+  const historyHeightAfter = (await layoutBox(page.getByTestId('matrix-chat-history'))).height;
+  expect(historyHeightAfter).toBeGreaterThan(0);
+  expect(historyHeightAfter).toBeLessThan(historyHeightBefore);
 });

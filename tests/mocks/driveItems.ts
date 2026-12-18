@@ -66,7 +66,14 @@ export function createMockDriveItems(): MockDriveItems {
     requests.push(url.pathname);
     if (request.method !== 'GET') return error(404);
 
-    const match = url.pathname.match(/^\/graph\/v1beta1\/drives\/([^/]+)\/items\/([^/]+)$/);
+    // OpenCloud 9.3 rejects single-item lookups on the old beta endpoint.
+    if (/^\/graph\/v1beta1\/drives\/[^/]+\/items\/[^/]+$/.test(url.pathname)) {
+      return json(400, {
+        error: {code: 'invalidRequest', message: 'id does not belong to a share jail'},
+      });
+    }
+
+    const match = url.pathname.match(/^\/graph\/v1\.0\/drives\/([^/]+)\/items\/([^/]+)$/);
     if (!match) return error(404);
     const driveId = decodedSegment(match[1]);
     const itemId = decodedSegment(match[2]);

@@ -1,4 +1,4 @@
-import type {Page} from '@playwright/test';
+import type {Locator, Page} from '@playwright/test';
 import type {ShareResourceLike} from '../../src/files/share';
 import type {MockHomeserver} from '../mocks/homeserver';
 import type {MockSpaceDirectory} from '../mocks/spaceDirectory';
@@ -27,6 +27,12 @@ const attachments = (page: Page) => page.getByTestId('matrix-chat-composer-attac
 const sendButton = (page: Page) => page.getByTestId('matrix-chat-composer-send');
 const messageInput = (page: Page) => page.getByRole('textbox', {name: 'Message', exact: true});
 const cards = (page: Page) => page.getByTestId('matrix-chat-file-card');
+
+async function layoutBox(locator: Locator) {
+  const box = await locator.boundingBox();
+  if (!box) throw new Error('Expected the element to have a layout box');
+  return box;
+}
 
 function pickerUrl(results: unknown[], options: Record<string, string> = {}) {
   return chatUrl({pickFile: JSON.stringify(results), ...options});
@@ -241,6 +247,34 @@ test('shows no attach button in the full view without a picker', async ({
   await expect(page.getByTestId('matrix-chat-composer')).toBeVisible();
   await expect(attachButton(page)).toHaveCount(0);
   expect(await page.evaluate(() => window.__harnessPickFileCalls)).toEqual([]);
+});
+
+test('keeps attach, input and send in one row in the full view', async ({
+  page,
+  homeserver,
+}) => {
+  homeserver.addRoom({id: roomId, name: 'Alpha'});
+  await page.setViewportSize({width: 1280, height: 900});
+  await page.goto(`${pickerUrl([firstResource])}#/${roomId}`);
+  await signIn(page);
+
+  const input = page.locator('div.matrix-chat-composer-input');
+  await expect(messageInput(page)).toBeVisible();
+  await expect(attachButton(page)).toBeVisible();
+  await expect(sendButton(page)).toBeVisible();
+  const attachBox = await layoutBox(attachButton(page));
+  const inputBox = await layoutBox(input);
+  const sendBox = await layoutBox(sendButton(page));
+  const centerY = (box: Awaited<ReturnType<typeof layoutBox>>) => box.y + box.height / 2;
+  expect(Math.abs(centerY(attachBox) - centerY(inputBox))).toBeLessThanOrEqual(1);
+  expect(Math.abs(centerY(sendBox) - centerY(inputBox))).toBeLessThanOrEqual(1);
+  expect(attachBox.x + attachBox.width).toBeLessThan(inputBox.x);
+  expect(inputBox.x + inputBox.width).toBeLessThan(sendBox.x);
+  expect(
+    await page
+      .locator('.matrix-chat-composer-row')
+      .evaluate((element) => getComputedStyle(element).flexWrap),
+  ).toBe('nowrap');
 });
 
 test('shows no attach button in the space panel without a picker', async ({
