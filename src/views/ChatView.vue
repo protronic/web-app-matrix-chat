@@ -22,6 +22,7 @@ import {
   sessionStorageKey,
 } from '../auth/session';
 import ChatNotice from '../components/ChatNotice.vue';
+import NewConversation from '../components/NewConversation.vue';
 import RoomConversation from '../components/RoomConversation.vue';
 import RoomList, {type InviteStatus} from '../components/RoomList.vue';
 import {useStore} from '../composables/useStore';
@@ -29,6 +30,7 @@ import type {ChatConfigResult} from '../config';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import {elementHomeUrl, elementRoomUrl} from '../ui/element';
+import type {UserSearchFn} from '../ui/userSearch';
 
 const props = defineProps<{
   /** Checked configuration of the app. */
@@ -39,6 +41,10 @@ const props = defineProps<{
   redirectUri?: string;
   /** Id of the room that is open, from the route; reloading and "back" keep it. */
   roomId?: string;
+  /** User search of OpenCloud, offered only when the host provides it. */
+  searchUsers?: UserSearchFn;
+  /** Minimum query length from the sharing capabilities of OpenCloud. */
+  searchMinLength?: number;
 }>();
 
 /** What is wrong with the address of the homeserver, if the chat can't be used. */
@@ -162,6 +168,24 @@ async function answerInvite(roomId: string, accept: boolean) {
   // The buttons of the invitation are gone: the keyboard goes on at the list.
   roomList.value?.$el.focus();
   if (accept && invite?.isSpace === false) void router?.push({params: {roomId}});
+}
+
+/** Opens a DM only for the client and session that were current at the click. */
+async function openConversation(userId: string) {
+  const client = chatClient.value;
+  const currentSession = session.value;
+  if (!client || !currentSession) return {roomId: null, current: false};
+  let roomId: string | null;
+  try {
+    roomId = await client.openDirect(userId);
+  } catch {
+    roomId = null;
+  }
+  const current = chatClient.value === client && session.value === currentSession;
+  // The room can make the empty state disappear and unmount the search before
+  // its promise continuation runs. Navigate here, while this client is current.
+  if (current && roomId) void router?.push({params: {roomId}});
+  return {roomId, current};
 }
 
 /** "Try again": a client that never got an answer starts anew, a running one asks at once. */
@@ -385,6 +409,15 @@ onBeforeUnmount(() => {
         <p>
           {{ $gettext('You are not in any room yet. Invitations to rooms will show up here.') }}
         </p>
+        <new-conversation
+          v-if="searchUsers && session && chatClient"
+          class="matrix-chat-new-conversation-empty"
+          :search="searchUsers"
+          :own-user-id="userId"
+          :matrix-user-id="session.userId"
+          :min-length="searchMinLength"
+          :open-direct="openConversation"
+        />
         <p v-if="elementUrl" data-testid="matrix-chat-element-hint">
           {{
             $gettext(
@@ -412,6 +445,14 @@ onBeforeUnmount(() => {
         :class="{'matrix-chat-layout-room': selectedRoomId !== null}"
       >
         <aside class="matrix-chat-sidebar">
+          <new-conversation
+            v-if="searchUsers && session && chatClient"
+            :search="searchUsers"
+            :own-user-id="userId"
+            :matrix-user-id="session.userId"
+            :min-length="searchMinLength"
+            :open-direct="openConversation"
+          />
           <room-list
             ref="roomList"
             class="matrix-chat-sidebar-list"
@@ -440,6 +481,7 @@ onBeforeUnmount(() => {
             v-if="timeline"
             :room-name="selectedRoom?.name ?? ''"
             :timeline="timeline"
+            :peer-without-account="timeline.peerWithoutAccount"
             :element-room-url="selectedRoomElementUrl"
             :now="now"
             @load-older="chatClient?.loadOlder()"
@@ -582,6 +624,13 @@ onBeforeUnmount(() => {
 .matrix-chat-sidebar-list:focus-visible {
   outline: 2px solid var(--oc-role-outline, currentColor);
   outline-offset: -2px;
+}
+
+.matrix-chat-new-conversation-empty {
+  width: min(100%, 24rem);
+  margin: 1rem auto 0;
+  text-align: left;
+  border-bottom: 0;
 }
 
 .matrix-chat-element-hint {

@@ -81,6 +81,8 @@ export type Message = {
 export type RoomSummary = {
   id: string;
   name: string;
+  /** Matrix address of the other person when `m.direct` marks this room as a DM. */
+  directUserId?: string;
   /** The latest entry of the history, null if nothing to show has been loaded. */
   lastMessage: Message | null;
   /** Time of the latest activity (milliseconds), 0 if unknown; the list is sorted by it. */
@@ -107,6 +109,8 @@ export type Timeline = {
   hasMore: boolean;
   /** Older messages are being fetched. */
   loadingMore: boolean;
+  /** The invited DM peer has no Matrix account (profile answered 404 M_NOT_FOUND). */
+  peerWithoutAccount: boolean;
 };
 
 export type ChatState = {

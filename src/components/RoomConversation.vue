@@ -6,6 +6,8 @@ import MessageHistory from './MessageHistory.vue';
 defineProps<{
   roomName: string;
   timeline: Timeline;
+  /** The invited peer has not opened the chat and has no Matrix account yet. */
+  peerWithoutAccount: boolean;
   /** Address of the room in Element Web, if Element Web is configured. */
   elementRoomUrl?: string;
   now: number;
@@ -57,6 +59,19 @@ defineEmits<{
         {{ $gettext('Open in Element') }}
       </oc-button>
     </header>
+    <p
+      v-if="peerWithoutAccount"
+      class="matrix-chat-peer-without-account"
+      data-testid="matrix-chat-peer-without-account"
+      role="status"
+    >
+      {{
+        $gettext(
+          '%{name} has not opened the chat yet. Messages will appear there as soon as the chat is opened for the first time.',
+          {name: roomName},
+        )
+      }}
+    </p>
     <!-- A new history and a new field for every room: nothing carries over. -->
     <message-history
       :key="timeline.roomId"
@@ -111,6 +126,15 @@ defineEmits<{
 .matrix-chat-conversation-back:focus-visible {
   outline: 2px solid var(--oc-role-outline, currentColor);
   outline-offset: 2px;
+}
+
+.matrix-chat-peer-without-account {
+  padding: 0.625rem 1rem;
+  margin: 0;
+  font-size: 0.875rem;
+  color: var(--oc-role-on-surface-variant, inherit);
+  background-color: var(--oc-role-surface-container, transparent);
+  border-bottom: 1px solid var(--oc-role-outline-variant, #bfc8cc);
 }
 
 @media (max-width: 48rem) {

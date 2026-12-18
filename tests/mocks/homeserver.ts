@@ -69,13 +69,27 @@ export type MockEventInput = {
   body?: string;
 };
 
+export type MockMemberInput = {
+  /** Defaults to `join`. */
+  membership?: 'join' | 'invite' | 'leave';
+  /** Omit it to model a member without a display name. */
+  displayName?: string;
+  /** Sets `is_direct` on this member event. */
+  isDirect?: boolean;
+  /** Defaults to the member for joins/leaves and to the signed-in user for invites. */
+  sender?: string;
+};
+
 export type MockRoomInput = {
   id: string;
   name?: string;
   /** A space (`m.room.create` with the type `m.space`). */
   space?: boolean;
-  /** Other members: Matrix id and display name. */
-  members?: Record<string, string>;
+  /**
+   * Other members by Matrix id. A string is a joined member's display name;
+   * the object form also models invited/left DM peers with or without a name.
+   */
+  members?: Record<string, string | MockMemberInput>;
   /** Events after the creation of the room, oldest first. */
   events?: MockEventInput[];
   /** Unread notifications the server counts for the user. */
@@ -141,6 +155,14 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   let unreachable = false;
 
   const rooms = new Map<string, MockRoom>();
+  /** Current `m.direct` account data; change it with `setDirect`, not in place. */
+  const direct: Record<string, string[]> = {};
+  let directChangedAt: number | null = null;
+  /** Profile accounts known to the server, independently of room membership. */
+  const accounts = new Map<string, string>([[userId, userId.slice(1).split(':')[0]]]);
+  /** Ids returned by `createRoom`, in creation order. */
+  const createdRooms: string[] = [];
+  let createdRoomCounter = 0;
   /** Position in the event stream; the `next_batch` of `/sync`. */
   let stream = 0;
   /** Requests to `/sync` that wait for something new. */
@@ -413,13 +435,23 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       state_key: '',
       content: {room_version: '11', ...(input.space ? {type: 'm.space'} : {})},
     });
-    const members = {[userId]: userId.slice(1).split(':')[0], ...input.members};
-    for (const [member, displayname] of Object.entries(members)) {
+    const members: Record<string, string | MockMemberInput> = {
+      [userId]: userId.slice(1).split(':')[0],
+      ...input.members,
+    };
+    for (const [member, inputMember] of Object.entries(members)) {
+      const details: MockMemberInput =
+        typeof inputMember === 'string' ? {displayName: inputMember} : inputMember;
+      const membership = details.membership ?? 'join';
       append(room, {
         type: 'm.room.member',
-        sender: member,
+        sender: details.sender ?? (membership === 'invite' ? userId : member),
         state_key: member,
-        content: {membership: 'join', displayname},
+        content: {
+          membership,
+          ...(details.displayName !== undefined ? {displayname: details.displayName} : {}),
+          ...(details.isDirect ? {is_direct: true} : {}),
+        },
       });
     }
     if (input.name !== undefined) {
@@ -436,6 +468,34 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     return room;
   }
 
+  /**
+   * Preloads `m.direct` for unit and harness tests. The string form changes one
+   * peer and keeps the others: `setDirect(bob, ['!dm:x'])`. The object form
+   * replaces the complete map. Every form wakes a waiting `/sync`.
+   */
+  function setDirect(userId: string, roomIds: string[]): void;
+  function setDirect(content: Record<string, string[]>): void;
+  function setDirect(userIdOrContent: string | Record<string, string[]>, roomIds?: string[]): void {
+    if (typeof userIdOrContent === 'string') {
+      direct[userIdOrContent] = [...(roomIds ?? [])];
+    } else {
+      for (const key of Object.keys(direct)) delete direct[key];
+      for (const [userId, roomIds] of Object.entries(userIdOrContent)) {
+        if (Array.isArray(roomIds)) direct[userId] = [...roomIds];
+      }
+    }
+    directChangedAt = ++stream;
+    changed();
+  }
+
+  /**
+   * Makes `GET /profile/{userId}` answer 200 with this display name. Use it
+   * before creating a room to put the name on its invite member event too.
+   */
+  function addAccount(accountId: string, displayName: string): void {
+    accounts.set(accountId, displayName);
+  }
+
   /** Invites the user to a room. */
   function addInvite(input: {
     id: string;
@@ -443,6 +503,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     inviter: string;
     inviterName?: string;
     space?: boolean;
+    /** Marks the signed-in user's invite event as a direct message. */
+    direct?: boolean;
   }): void {
     const inviteState: MockRoom['inviteState'] = [
       {
@@ -461,7 +523,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         type: 'm.room.member',
         sender: input.inviter,
         state_key: userId,
-        content: {membership: 'invite'},
+        content: {membership: 'invite', ...(input.direct ? {is_direct: true} : {})},
       },
     ];
     if (input.name !== undefined) {
@@ -571,10 +633,22 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       };
     }
 
+    const accountDataEvents =
+      directChangedAt !== null && (since === null || directChangedAt > since)
+        ? [
+            {
+              type: 'm.direct',
+              content: Object.fromEntries(
+                Object.entries(direct).map(([userId, roomIds]) => [userId, [...roomIds]]),
+              ),
+            },
+          ]
+        : [];
+
     return json(200, {
       next_batch: String(stream),
       rooms: {join, invite, leave},
-      account_data: {events: []},
+      account_data: {events: accountDataEvents},
       presence: {events: []},
       to_device: {events: []},
     });
@@ -614,6 +688,40 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
   }
 
+  /**
+   * Creates a joined room with the requested invites. Like Tuwunel, unknown
+   * invitees do not make the request fail. Preset-specific power levels are
+   * outside this chat mock; the request body remains available in `requests`.
+   */
+  function createRoom(request: MockRequest): MockResponse {
+    const body = parseBody(request);
+    const separator = userId.indexOf(':');
+    const serverName = separator === -1 ? new URL(baseUrl).host : userId.slice(separator + 1);
+    const roomId = `!room${++createdRoomCounter}:${serverName}`;
+    const isDirect = body.is_direct === true;
+    const members: Record<string, string | MockMemberInput> = {
+      [userId]: {
+        membership: 'join',
+        sender: userId,
+        isDirect,
+        ...(accounts.has(userId) ? {displayName: accounts.get(userId)} : {}),
+      },
+    };
+    const invites = Array.isArray(body.invite) ? body.invite : [];
+    for (const invite of invites) {
+      if (typeof invite !== 'string') continue;
+      members[invite] = {
+        membership: 'invite',
+        sender: userId,
+        isDirect,
+        ...(accounts.has(invite) ? {displayName: accounts.get(invite)} : {}),
+      };
+    }
+    addRoom({id: roomId, members});
+    createdRooms.push(roomId);
+    return json(200, {room_id: roomId});
+  }
+
   /** The requests of the chat; null if the path is none of them. */
   function clientApi(request: MockRequest, path: string, url: URL): MockResponse | null {
     const {method} = request;
@@ -645,6 +753,29 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       : path.slice('/_matrix/client/v1'.length);
     const segments = rest.split('/').slice(1).map(decodeURIComponent);
 
+    if (method === 'POST' && rest === '/createRoom') return createRoom(request);
+    if (
+      segments[0] === 'user' &&
+      segments[1] === userId &&
+      segments[2] === 'account_data' &&
+      segments[3] === 'm.direct'
+    ) {
+      if (method === 'GET') {
+        return directChangedAt === null
+          ? matrixError(404, 'M_NOT_FOUND', 'No such account data')
+          : json(200, direct);
+      }
+      if (method === 'PUT') {
+        setDirect(parseBody(request) as Record<string, string[]>);
+        return json(200, {});
+      }
+    }
+    if (method === 'GET' && segments[0] === 'profile' && segments.length === 2) {
+      const displayName = accounts.get(segments[1]);
+      return displayName === undefined
+        ? matrixError(404, 'M_NOT_FOUND', 'Profile was not found')
+        : json(200, {displayname: displayName});
+    }
     if (method === 'GET' && rest === '/sync') return syncResponse(url.searchParams);
     if (method === 'GET' && rest === '/pushrules/') {
       return json(200, {global: {override: [], content: [], room: [], sender: [], underride: []}});
@@ -836,6 +967,12 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     addRoom,
     addInvite,
     addEvent,
+    setDirect,
+    addAccount,
+    /** Current m.direct content, for assertions; change it with setDirect. */
+    direct,
+    /** Ids returned by createRoom, for assertions. */
+    createdRooms,
     /** Rooms by id, to look at what the server holds. */
     rooms,
     /** Stores a medium for `mxc://<server>/<id>`. */

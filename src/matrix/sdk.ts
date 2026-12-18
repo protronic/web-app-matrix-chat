@@ -17,6 +17,7 @@ export {
   MatrixEventEvent,
   MemoryStore,
   NotificationCountType,
+  Preset,
   RoomEvent,
   RoomMemberEvent,
   RoomStateEvent,

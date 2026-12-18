@@ -3,8 +3,9 @@
 OpenCloud-Web-Extension (App-Id `matrix-chat`), die einen Matrix-Chat in OpenCloud einbindet. Die
 Benutzer melden sich mit ihrem OpenCloud-Konto an, ohne ein Passwort einzugeben.
 
-**Stand:** Phase 1 (Grundgerüst, Anmeldung, Raumliste, Verlauf und Schreiben). Räume je Space,
-Dateien und Benachrichtigungen folgen in späteren Phasen, siehe [Grenzen](#grenzen).
+**Stand:** Phase 1 (Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben und Direktnachrichten per
+Namenssuche). Räume je Space, Dateien und Benachrichtigungen folgen in späteren Phasen, siehe
+[Grenzen](#grenzen).
 
 - Homeserver, Element Web und der Keycloak-Client kommen aus
   [protronic/opencloud-compose](https://github.com/protronic/opencloud-compose) (Verzeichnis
@@ -25,6 +26,11 @@ Dateien und Benachrichtigungen folgen in späteren Phasen, siehe [Grenzen](#gren
 - **Raumliste** mit Name, letzter Nachricht, Zeit und Ungelesen-Zähler, neueste Aktivität zuerst.
   Spaces sind keine Chat-Räume und erscheinen nicht in der Liste.
 - **Einladungen** über der Raumliste, mit „Annehmen“ und „Ablehnen“.
+- **Neue Unterhaltung** über der Raumliste und im Leerzustand: Die Namenssuche verwendet denselben
+  Benutzerverzeichnis-Dienst wie der Teilen-Dialog. Ausgewählt werden kann nur ein Treffer; eine
+  vorhandene Direktnachricht wird wiederverwendet, sonst legt die App eine an und öffnet sie. Der
+  Raumname ist der Name der anderen Person. Hat diese den Chat noch nicht geöffnet, erklärt ein
+  dezenter Hinweis, wann die Nachrichten dort erscheinen.
 - **Verlauf** des gewählten Raums mit Tagestrennern, Nachladen älterer Nachrichten und
   Gelesen-Markierung. Bearbeitete Nachrichten zeigen ihren aktuellen Text mit dem Hinweis
   „bearbeitet“.
@@ -123,8 +129,20 @@ sich die App dort selbst (ohne Secret).
   ab; die App enthält keinen Krypto-Code und kein WASM. Verschlüsselte Nachrichten erscheinen nur
   als Hinweis.
 - **Keine Threads, Anrufe und Einstellungen.** Dafür verweist die App auf Element Web.
-- **Kein Anlegen von Räumen oder Direktnachrichten.** Räume entstehen in Element Web; die App
-  zeigt Räume, in denen der Benutzer Mitglied ist, und Einladungen.
+- **Nur Direktnachrichten mit einer Person.** „Neue Unterhaltung“ legt genau eine Direktnachricht
+  an oder öffnet eine vorhandene. Gruppenräume und Einladungen in bestehende Räume gibt es weiter
+  nur in Element Web; auch andere Räume entstehen dort. Die App zeigt Räume, in denen der Benutzer
+  Mitglied ist, und Einladungen.
+- **Matrix-Adresse aus dem OpenCloud-Benutzernamen.** Für einen Treffer verwendet die App
+  `onPremisesSamAccountName` und bildet `@<kleingeschriebener Benutzername>:<Servername>`, wobei der
+  Servername aus der eigenen Matrix-Adresse kommt. Tuwunel v2.1.1 schreibt den Namen bei der
+  Anmeldung klein und validiert ihn strikt (`src/api/client/session/sso.rs`). Benutzernamen mit
+  Zeichen außerhalb `a-z0-9._=-/+` (nach dem Kleinschreiben) werden nicht eingeladen; stattdessen
+  zeigt die Suche einen Hinweis und der Treffer bleibt sichtbar. Der Homeserver prüft bei der
+  Einladung nicht, ob es den Benutzer gibt.
+- **Suche mit den Regeln des Teilen-Dialogs.** Die Mindestlänge kommt aus der Capability
+  `files_sharing.search_min_length`, anderenfalls gelten 3 Zeichen. Anführungszeichen im
+  Suchbegriff werden entfernt, damit die Graph-Suchanfrage wohlgeformt bleibt.
 - **Keine Dateien:** weder hochladen noch anhängen noch teilen. Bilder, Dateien, Audio, Video,
   Standorte, Sticker und Umfragen erscheinen als einzeiliger Hinweis („wird hier nicht
   angezeigt“).
@@ -176,11 +194,15 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
 
 - `runtime.ts` bildet die Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des
   Themes, Router mit der Route im Fragment.
-- Optionen in der Query der Seite: `lang`, `theme=dark`, `homeserverUrl`, `elementWebUrl`, `user`.
+- Optionen in der Query der Seite: `lang`, `theme=dark`, `homeserverUrl`, `elementWebUrl`, `user`,
+  `searchMinLength`.
 - `tests/mocks/homeserver.ts` ist ein nachgebildeter Homeserver: der OIDC-Server von Tuwunel
   (Registrierung, Anmeldung, Token, Widerruf), `/sync` und die Endpunkte des Chats. Die
   Unit-Tests verwenden ihn als `fetch`, die Browser-Tests beantworten damit die Anfragen der Seite
   und des Popups.
+- `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche ab. Die Fixture `directory`
+  beantwortet damit Anfragen an `/graph/v1.0/users` am Harness-Ursprung; `runtime.ts` stellt der
+  Ansicht dieselbe Suche wie OpenCloud über `fetch` bereit.
 - Gemeinsame Regeln aller Browser-Tests (`fixtures.ts`): keine Anfragen an fremde Server, keine
   Fehler in der Konsole.
 
@@ -275,6 +297,16 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Einladungen lassen sich annehmen und ablehnen.
 - [ ] Raumwahl, „Zurück“ und Neuladen funktionieren unter `/matrix-chat/<Raum-Id>`.
 - [ ] „In Element öffnen“ führt in Element Web zum richtigen Raum.
+
+**Direktnachrichten**
+
+- [ ] Die Suche liefert dieselben Treffer wie der Teilen-Dialog.
+- [ ] Eine Direktnachricht an eine Person mit Konto und an eine ohne Konto funktioniert; die Person
+      ohne Konto sieht die Einladung nach ihrer ersten Anmeldung.
+- [ ] Eine zweite „Neue Unterhaltung“ mit derselben Person öffnet den vorhandenen Raum.
+- [ ] Element Web zeigt den Raum als Direktnachricht.
+- [ ] Bei Benutzernamen mit Großbuchstaben oder Sonderzeichen stimmt die gebildete Matrix-Adresse
+      mit dem Konto überein, das Tuwunel bei der Anmeldung anlegt.
 
 **Aussehen**
 

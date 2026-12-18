@@ -49,13 +49,15 @@ ein eigener Dienst und gehört nicht hierher.
   Zuständen. Texte englisch im Code (`$gettext`), deutsch in `l10n/translations.json`; ein
   Unit-Test prüft, dass keine Übersetzung fehlt.
 - `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht, Eingabefeld,
-  Zustandshinweis. Sie verwenden die global registrierten Komponenten des Design-Systems
-  (`oc-button`, `oc-list`, `oc-textarea`, `oc-spinner`, `oc-icon`, `oc-avatar`, …) und
-  `router-link`; nichts davon wird importiert (weder Design-System noch vue-router gehören ins
-  Bundle, vue-router teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`.
-  Nachrichten nur über Text-Interpolation, kein `v-html`.
+  Zustandshinweis und `NewConversation.vue` (Namenssuche für eine neue Direktnachricht). Sie
+  verwenden die global registrierten Komponenten des Design-Systems (`oc-button`, `oc-list`,
+  `oc-textarea`, `oc-text-input`, `oc-spinner`, `oc-icon`, `oc-avatar`, …) und `router-link`;
+  nichts davon wird importiert (weder Design-System noch vue-router gehören ins Bundle, vue-router
+  teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`. Nachrichten nur über
+  Text-Interpolation, kein `v-html`.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
-  `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau).
+  `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
+  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter).
   `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
 - `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
   `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
@@ -63,7 +65,8 @@ ein eigener Dienst und gehört nicht hierher.
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`) und
   hält den Zustand aktuell, `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
   der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab, `media.ts`
-  lädt Medien mit Token als `blob:`. Nur `sdk.ts` importiert das SDK und wird per `import()` geladen;
+  lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und findet
+  vorhandene Räume. Nur `sdk.ts` importiert das SDK und wird per `import()` geladen;
   außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token: `authFetch.ts`
   setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt im Build die
   Verschlüsselung des SDK (`vite.config.ts`).
@@ -73,12 +76,15 @@ ein eigener Dienst und gehört nicht hierher.
 - `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel, `/sync` und die
   Endpunkte des Chats) für Unit-Tests (als `fetch`) und Harness (Fixture `homeserver`); Räume,
   Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`.
+  `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die Harness-
+  Fixture `directory` nach.
 - `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
   Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
-  `elementWebUrl`, `user`), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`:
-  keine Anfragen an fremde Server, keine Fehler in der Konsole).
+  `elementWebUrl`, `user`, `searchMinLength`), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln
+  in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in der Konsole). Die Fixture
+  `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung.
 
 ## Einsatz
 Gebaut und ausgerollt wird in protronic/opencloud-compose (`web-app-submodules/build-web-extensions.sh`,

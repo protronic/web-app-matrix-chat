@@ -122,6 +122,16 @@ const sent = (text: string) => (state: ChatState) => {
 };
 const sendRequests = (homeserver: MockHomeserver) =>
   homeserver.requests.filter((request) => request.method === 'PUT' && /\/send\//.test(request.url));
+const createRoomRequests = (homeserver: MockHomeserver) =>
+  homeserver.requests.filter(
+    (request) => request.method === 'POST' && /\/createRoom$/.test(request.url),
+  );
+const profileRequests = (homeserver: MockHomeserver, userId = bob) =>
+  homeserver.requests.filter(
+    (request) =>
+      request.method === 'GET' &&
+      decodeURIComponent(new URL(request.url).pathname).endsWith(`/profile/${userId}`),
+  );
 
 describe('connection', () => {
   it('starts as loading and becomes ready with the first answer of the homeserver', async () => {
@@ -330,6 +340,213 @@ describe('rooms', () => {
     });
     const state = await until(client, (current) => current.rooms.length === 0);
     expect(state.timeline).toBeNull();
+  });
+});
+
+describe('direct messages', () => {
+  it('creates a DM, marks m.direct, names the invited peer and reuses the room', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addAccount(bob, 'Bob');
+    const client = start();
+    await ready(client);
+
+    const roomId = await client.openDirect(bob);
+    if (!roomId) throw new Error('the DM was not created');
+    const room = client.state.getSnapshot().rooms.find((candidate) => candidate.id === roomId);
+    expect(room).toMatchObject({name: 'Bob', directUserId: bob});
+    expect(room?.name).not.toBe('Empty room');
+    expect(homeserver.direct[bob]).toEqual([roomId]);
+    expect(homeserver.createdRooms).toEqual([roomId]);
+
+    const requests = createRoomRequests(homeserver);
+    expect(requests).toHaveLength(1);
+    const body = JSON.parse(requests[0].body ?? '{}');
+    expect(body).toMatchObject({
+      is_direct: true,
+      invite: [bob],
+      preset: 'trusted_private_chat',
+      initial_state: [],
+    });
+    expect(JSON.stringify(body)).not.toContain('m.room.encryption');
+    const invite = homeserver.rooms
+      .get(roomId)
+      ?.events.find((event) => event.type === 'm.room.member' && event.state_key === bob);
+    expect(invite).toMatchObject({
+      sender: alice,
+      content: {membership: 'invite', displayname: 'Bob', is_direct: true},
+    });
+
+    expect(await client.openDirect(bob)).toBe(roomId);
+    expect(createRoomRequests(homeserver)).toHaveLength(1);
+  });
+
+  it('shared concurrent calls create only one room', async () => {
+    const {homeserver, start} = setup();
+    const client = start();
+    await ready(client);
+
+    const [first, second] = await Promise.all([client.openDirect(bob), client.openDirect(bob)]);
+    expect(first).toBeTypeOf('string');
+    expect(second).toBe(first);
+    expect(createRoomRequests(homeserver)).toHaveLength(1);
+  });
+
+  it('reuses an existing joined DM from m.direct', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!dm:x', members: {[bob]: 'Bob'}});
+    homeserver.setDirect(bob, ['!dm:x']);
+    const client = start();
+    await ready(client);
+
+    expect(await client.openDirect(bob)).toBe('!dm:x');
+    expect(createRoomRequests(homeserver)).toHaveLength(0);
+    expect(client.state.getSnapshot().rooms[0]).toMatchObject({
+      id: '!dm:x',
+      name: 'Bob',
+      directUserId: bob,
+    });
+  });
+
+  it('does not reuse a DM whose peer left and preserves other account data', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!old:x',
+      members: {[bob]: {membership: 'leave', displayName: 'Bob'}},
+    });
+    homeserver.addRoom({id: '!carol:x', members: {[carol]: 'Carol'}});
+    homeserver.setDirect({[bob]: ['!old:x'], [carol]: ['!carol:x']});
+    homeserver.addAccount(bob, 'Bob');
+    const client = start();
+    await ready(client);
+
+    const roomId = await client.openDirect(bob);
+    expect(roomId).toBeTypeOf('string');
+    expect(roomId).not.toBe('!old:x');
+    expect(createRoomRequests(homeserver)).toHaveLength(1);
+    expect(homeserver.direct[bob]).toEqual(['!old:x', roomId]);
+    expect(homeserver.direct[carol]).toEqual(['!carol:x']);
+  });
+
+  it('uses the localpart when the invited peer has no profile or display name', async () => {
+    const {homeserver, start} = setup();
+    const client = start();
+    await ready(client);
+
+    const roomId = await client.openDirect(bob);
+    if (!roomId) throw new Error('the DM was not created');
+    const room = client.state.getSnapshot().rooms.find((candidate) => candidate.id === roomId);
+    expect(room).toMatchObject({name: 'bob', directUserId: bob});
+    expect(room?.name).not.toBe('Empty room');
+  });
+
+  it('returns null when createRoom fails', async () => {
+    const {homeserver, start} = setup();
+    const client = start();
+    await ready(client);
+    homeserver.failNextMatching(/\/createRoom$/, 403, {
+      errcode: 'M_FORBIDDEN',
+      error: 'No new rooms',
+    });
+
+    expect(await client.openDirect(bob)).toBeNull();
+    expect(homeserver.createdRooms).toEqual([]);
+  });
+
+  it('still returns the created room when only the m.direct write fails', async () => {
+    const {homeserver, start} = setup();
+    const client = start();
+    await ready(client);
+    homeserver.failNextMatching(/\/account_data\/m\.direct$/, 403, {
+      errcode: 'M_FORBIDDEN',
+      error: 'No account data',
+    });
+
+    const roomId = await client.openDirect(bob);
+    expect(roomId).toBeTypeOf('string');
+    expect(homeserver.createdRooms).toEqual([roomId]);
+    expect(client.state.getSnapshot().rooms.some((room) => room.id === roomId)).toBe(true);
+  });
+
+  it('names an incoming direct invitation after its inviter', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addInvite({id: '!incoming:x', inviter: bob, inviterName: 'Bob', direct: true});
+    const client = start();
+    const state = await ready(client);
+
+    expect(state.invites[0]).toMatchObject({
+      roomName: 'Bob',
+      inviterId: bob,
+      inviterName: 'Bob',
+    });
+    expect(state.invites[0].roomName).not.toBe('Empty room');
+  });
+
+  it('checks only the selected invited peer once and reports a missing account', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!dm:x',
+      members: {[bob]: {membership: 'invite', displayName: 'Bob', isDirect: true}},
+    });
+    homeserver.setDirect(bob, ['!dm:x']);
+    const client = start();
+    await ready(client);
+    expect(profileRequests(homeserver)).toHaveLength(0);
+
+    client.selectRoom('!dm:x');
+    const missing = await until(
+      client,
+      (state) => state.timeline?.peerWithoutAccount === true,
+    );
+    expect(missing.rooms[0]).toMatchObject({name: 'Bob', directUserId: bob});
+    expect(profileRequests(homeserver)).toHaveLength(1);
+
+    client.selectRoom(null);
+    client.selectRoom('!dm:x');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(profileRequests(homeserver)).toHaveLength(1);
+    expect(client.state.getSnapshot().timeline?.peerWithoutAccount).toBe(true);
+    for (const request of profileRequests(homeserver)) {
+      expect(request.url).not.toContain('first-access');
+      expect(request.url).not.toContain('access_token');
+    }
+
+    homeserver.addEvent('!dm:x', {
+      type: 'm.room.member',
+      sender: bob,
+      state_key: bob,
+      content: {membership: 'join', displayname: 'Bob'},
+    });
+    const joined = await until(
+      client,
+      (state) =>
+        state.timeline?.messages.at(-1)?.kind === 'member-joined' &&
+        state.timeline.peerWithoutAccount === false,
+    );
+    expect(joined.timeline.peerWithoutAccount).toBe(false);
+    expect(profileRequests(homeserver)).toHaveLength(1);
+  });
+
+  it('keeps peerWithoutAccount false when the invited peer has an account', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addAccount(bob, 'Bob');
+    homeserver.addRoom({
+      id: '!dm:x',
+      members: {[bob]: {membership: 'invite', displayName: 'Bob', isDirect: true}},
+    });
+    homeserver.setDirect(bob, ['!dm:x']);
+    const client = start();
+    await ready(client);
+
+    client.selectRoom('!dm:x');
+    await vi.waitFor(() => expect(profileRequests(homeserver)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(client.state.getSnapshot().timeline?.peerWithoutAccount).toBe(false);
+
+    client.selectRoom(null);
+    client.selectRoom('!dm:x');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(profileRequests(homeserver)).toHaveLength(1);
+    expect(client.state.getSnapshot().timeline?.peerWithoutAccount).toBe(false);
   });
 });
 

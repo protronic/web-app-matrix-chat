@@ -4,6 +4,7 @@ import {createRouter, createWebHashHistory, RouterView} from 'vue-router';
 import {createGettext} from 'vue3-gettext';
 import translations from '../../l10n/translations.json';
 import {parseChatConfig} from '../../src/config';
+import {graphUserSearch} from '../../src/ui/userSearch';
 import {themes} from './themes';
 
 /**
@@ -20,6 +21,8 @@ export type HarnessOptions = {
   applicationConfig: Record<string, unknown>;
   /** Id of the signed-in OpenCloud user (`?user=…`), `alice-id` by default. */
   userId: string;
+  /** Minimum query length (`?searchMinLength=…`), three by default in the view. */
+  searchMinLength?: number;
   /** Theme of OpenCloud (`?theme=dark`), the light one by default. */
   theme: keyof typeof themes;
 };
@@ -30,10 +33,14 @@ export function readHarnessOptions(search: string): HarnessOptions {
   for (const key of ['homeserverUrl', 'elementWebUrl']) {
     if (params.has(key)) applicationConfig[key] = params.get(key);
   }
+  const rawMinLength = params.get('searchMinLength');
+  const parsedMinLength = rawMinLength === null ? Number.NaN : Number(rawMinLength);
   return {
     language: params.get('lang') ?? 'en',
     applicationConfig,
     userId: params.get('user') ?? 'alice-id',
+    searchMinLength:
+      Number.isInteger(parsedMinLength) && parsedMinLength > 0 ? parsedMinLength : undefined,
     theme: params.get('theme') === 'dark' ? 'dark' : 'light',
   };
 }
@@ -50,6 +57,28 @@ export function readHarnessOptions(search: string): HarnessOptions {
 export function mountInRuntime(view: Component, options: HarnessOptions, target: string): App {
   const config = parseChatConfig(options.applicationConfig);
   const redirectUri = new URL('signin-callback.html', window.location.href.split(/[?#]/)[0]).href;
+  // The same Graph search as OpenCloud, but against the harness origin. The
+  // directory fixture answers these requests; AbortSignal follows the search.
+  const searchUsers = graphUserSearch(async (listOptions, requestOptions) => {
+    const params = new URLSearchParams();
+    if (listOptions.search !== undefined) params.set('$search', listOptions.search);
+    if (listOptions.orderBy !== undefined) {
+      params.set('$orderby', listOptions.orderBy.join(','));
+    }
+    const response = await fetch(`/graph/v1.0/users?${params}`, {
+      headers: {Accept: 'application/json'},
+      signal: requestOptions?.signal,
+    });
+    if (!response.ok) throw new Error(`The user directory answered with ${response.status}`);
+    const payload = (await response.json()) as {
+      value?: Array<{
+        id?: string;
+        displayName?: string;
+        onPremisesSamAccountName?: string;
+      }>;
+    };
+    return payload.value ?? [];
+  });
   const router = createRouter({
     history: createWebHashHistory(),
     routes: [
@@ -62,6 +91,8 @@ export function mountInRuntime(view: Component, options: HarnessOptions, target:
           redirectUri,
           userId: options.userId,
           roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
+          searchUsers,
+          searchMinLength: options.searchMinLength,
         }),
       },
     ],

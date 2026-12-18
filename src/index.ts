@@ -2,6 +2,8 @@ import {
   type ApplicationInformation,
   type AppMenuItemExtension,
   defineWebApplication,
+  useCapabilityStore,
+  useClientService,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
 import {computed, watch} from 'vue';
@@ -12,6 +14,7 @@ import {appId, appPath, chatRouteName} from './app';
 import {browserDeps} from './auth/browser';
 import {followOwner} from './auth/session';
 import {parseChatConfig} from './config';
+import {graphUserSearch} from './ui/userSearch';
 
 /**
  * Address of the static return page of the sign-in (`public/signin-callback.html`),
@@ -26,6 +29,12 @@ export default defineWebApplication({
   setup({applicationConfig}) {
     const {$gettext} = useGettext();
     const userStore = useUserStore();
+    const clientService = useClientService();
+    const capabilityStore = useCapabilityStore();
+    // Resolve the authenticated Graph client when a search runs, not during setup.
+    const searchUsers = graphUserSearch((options, requestOptions) =>
+      clientService.graphAuthenticated.users.listUsers(options, requestOptions),
+    );
 
     // From `config` of the app in apps.yaml; the view explains what is missing or wrong.
     const config = parseChatConfig(applicationConfig);
@@ -58,6 +67,8 @@ export default defineWebApplication({
           redirectUri,
           userId: userStore.user?.id,
           roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
+          searchUsers,
+          searchMinLength: capabilityStore.sharingSearchMinLength,
         }),
         meta: {
           // The chat belongs to the signed-in OpenCloud user.

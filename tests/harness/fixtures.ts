@@ -1,5 +1,6 @@
 import {test as base, expect, type Page} from '@playwright/test';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
+import {createMockUserDirectory, type MockUserDirectory} from '../mocks/userDirectory';
 
 /** Address of the mocked homeserver; no such server exists. */
 export const homeserverUrl = 'https://matrix.example.org';
@@ -13,6 +14,8 @@ type HarnessFixtures = {
    * the `http` redirect URI of the harness page, which has no certificate.
    */
   homeserver: MockHomeserver;
+  /** Mocked Graph user directory at the harness origin, for tests that ask for it. */
+  directory: MockUserDirectory;
   /** Console errors and uncaught errors of the page. */
   pageErrors: string[];
 };
@@ -64,6 +67,21 @@ export const test = base.extend<HarnessFixtures>({
       await route.fulfill(response).catch(() => {});
     });
     await use(homeserver);
+  },
+  // After `externalRequests`: the route added last is asked first. Foreign
+  // requests fall through to that rule instead of being hidden by this mock.
+  directory: async ({context, baseURL, externalRequests: _externalRequests}, use) => {
+    const directory = createMockUserDirectory();
+    const harnessOrigin = new URL(baseURL).origin;
+    await context.route('**/graph/v1.0/users*', async (route) => {
+      const request = route.request();
+      const url = new URL(request.url());
+      if (url.origin !== harnessOrigin) return route.fallback();
+      const response = directory.respond({method: request.method(), url: request.url()});
+      // The page may be gone while a search is being cancelled at test end.
+      await route.fulfill(response).catch(() => {});
+    });
+    await use(directory);
   },
   pageErrors: [
     async ({page}, use) => {

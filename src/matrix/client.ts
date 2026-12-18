@@ -1,6 +1,7 @@
-import type {MatrixClient, MatrixEvent, Room} from 'matrix-js-sdk/lib/matrix.js';
+import type {EventType, MatrixClient, MatrixEvent, Room} from 'matrix-js-sdk/lib/matrix.js';
 import type {FetchLike} from '../auth/oidc';
 import {type AccessTokenSource, createAuthorizedFetch} from './authFetch';
+import {findDirectRoom, localpart} from './direct';
 import {describeEvent} from './messages';
 import {createStore, type ReadableStore} from './store';
 import {
@@ -42,6 +43,8 @@ export type ChatClient = {
   state: ReadableStore<ChatState>;
   /** Selects the room whose history `state.timeline` holds; null for none. */
   selectRoom(roomId: string | null): void;
+  /** Reuses or creates a DM and resolves with its room id once it is in `state.rooms`. */
+  openDirect(userId: string): Promise<string | null>;
   /** Fetches older messages of the selected room. Never rejects. */
   loadOlder(): Promise<void>;
   /** Sends a text message to the selected room; it shows at once as `sending`. */
@@ -66,6 +69,42 @@ export type ChatClient = {
 const tokenPlaceholder = 'managed-by-the-session';
 
 const loadSdk = (): Promise<MatrixSdk> => import('./sdk');
+const directEventType = 'm.direct' as EventType.Direct;
+
+/** Filters untrusted account data to the shape specified for `m.direct`. */
+function asDirectMap(content: unknown): Record<string, string[]> {
+  if (typeof content !== 'object' || content === null || Array.isArray(content)) return {};
+  const entries: Array<[string, string[]]> = [];
+  for (const [userId, roomIds] of Object.entries(content)) {
+    if (!Array.isArray(roomIds)) continue;
+    entries.push([
+      userId,
+      roomIds.filter((roomId): roomId is string => typeof roomId === 'string'),
+    ]);
+  }
+  return Object.fromEntries(entries);
+}
+
+function isMatrixUserId(userId: string): boolean {
+  if (!/^@[^:\s]+:[^\s]+$/.test(userId)) return false;
+  return new TextEncoder().encode(userId).length <= 255;
+}
+
+/** The SDK error is inspected structurally so this module needs no runtime SDK import. */
+function isMissingProfile(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null) return false;
+  const candidate = error as {
+    httpStatus?: unknown;
+    errcode?: unknown;
+    data?: {errcode?: unknown};
+  };
+  return (
+    candidate.httpStatus === 404 &&
+    (candidate.errcode === 'M_NOT_FOUND' || candidate.data?.errcode === 'M_NOT_FOUND')
+  );
+}
+
+type ProfileResult = 'available' | 'missing' | 'unknown';
 
 /**
  * Starts the Matrix client for a session and keeps the state up to date until
@@ -85,6 +124,9 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   let selectedRoomId: string | null = null;
   let refreshQueued = false;
   const loadingOlder = new Set<string>();
+  const directOpenings = new Map<string, Promise<string | null>>();
+  const profileChecks = new Map<string, Promise<ProfileResult>>();
+  const profileResults = new Map<string, ProfileResult>();
 
   /** Ends everything and leaves an empty state with this connection state. */
   function shutDown(finalState: 'stopped' | 'signed-out'): void {
@@ -109,6 +151,27 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
 
   function memberName(room: Room, userId: string): string {
     return room.getMember(userId)?.name || userId;
+  }
+
+  function currentDirect(): Record<string, string[]> {
+    return asDirectMap(client?.getAccountData(directEventType)?.getContent());
+  }
+
+  /** The peer named by `m.direct`, not a guess from the room's members. */
+  function directPeer(roomId: string, direct = currentDirect()): string | null {
+    for (const [userId, roomIds] of Object.entries(direct)) {
+      if (userId !== options.userId && roomIds.includes(roomId)) return userId;
+    }
+    return null;
+  }
+
+  /** A DM is named after its peer, including while that peer is only invited. */
+  function directName(room: Room, userId: string): string {
+    const displayName = room.getMember(userId)?.events.member?.getContent().displayname;
+    if (typeof displayName === 'string' && displayName.trim() !== '' && displayName !== userId) {
+      return displayName;
+    }
+    return localpart(userId) || userId;
   }
 
   function toMessage(room: Room, event: MatrixEvent): Message | null {
@@ -155,9 +218,11 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     for (let index = events.length - 1; index >= 0 && !lastMessage; index--) {
       lastMessage = toMessage(room, events[index]);
     }
+    const peerId = directPeer(room.roomId);
     return {
       id: room.roomId,
-      name: room.name,
+      name: peerId ? directName(room, peerId) : room.name,
+      ...(peerId ? {directUserId: peerId} : {}),
       lastMessage,
       // Without anything to show, the latest event of any kind counts (0 if there is none).
       lastActivity: lastMessage?.timestamp ?? Math.max(room.getLastActiveTimestamp(), 0),
@@ -166,18 +231,44 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   }
 
   function toInvite(room: Room): Invite {
-    const inviterId = room.getMember(options.userId)?.events.member?.getSender() ?? '';
+    const directInviter = room.getDMInviter();
+    const inviterId =
+      directInviter ?? room.getMember(options.userId)?.events.member?.getSender() ?? '';
     return {
       roomId: room.roomId,
-      roomName: room.name,
+      // An incoming DM carries `is_direct` on our own invite member event.
+      roomName: directInviter ? directName(room, directInviter) : room.name,
       isSpace: room.isSpaceRoom(),
       inviterId,
-      inviterName: memberName(room, inviterId),
+      inviterName: directInviter ? directName(room, directInviter) : memberName(room, inviterId),
     };
+  }
+
+  function invitedDirectPeer(room: Room): string | null {
+    const peerId = directPeer(room.roomId);
+    return peerId && room.getMember(peerId)?.membership === 'invite' ? peerId : null;
+  }
+
+  /** Starts at most one profile request per address; every outcome is cached. */
+  function checkPeerProfile(room: Room): void {
+    const running = client;
+    const peerId = invitedDirectPeer(room);
+    if (!running || !peerId || profileChecks.has(peerId)) return;
+
+    const check = running.getProfileInfo(peerId).then(
+      (): ProfileResult => 'available',
+      (error: unknown): ProfileResult => (isMissingProfile(error) ? 'missing' : 'unknown'),
+    );
+    profileChecks.set(peerId, check);
+    void check.then((result) => {
+      profileResults.set(peerId, result);
+      if (selectedRoomId === room.roomId) queueRefresh();
+    });
   }
 
   function toTimeline(room: Room): Timeline {
     const events = liveEvents(room);
+    const peerId = invitedDirectPeer(room);
     return {
       roomId: room.roomId,
       messages: events.map((event) => toMessage(room, event)).filter((message) => message !== null),
@@ -186,6 +277,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
         room.oldState.paginationToken !== null &&
         !events.some((event) => event.getType() === 'm.room.create'),
       loadingMore: loadingOlder.has(room.roomId),
+      peerWithoutAccount: peerId !== null && profileResults.get(peerId) === 'missing',
     };
   }
 
@@ -212,6 +304,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     rooms.sort((a, b) => b.lastActivity - a.lastActivity || a.name.localeCompare(b.name));
     invites.sort((a, b) => a.roomName.localeCompare(b.roomName));
     const room = selectedRoom();
+    // Profile lookups are deliberately limited to the selected DM.
+    if (room) checkPeerProfile(room);
     store.set({connection, rooms, invites, timeline: room ? toTimeline(room) : null});
   }
 
@@ -223,6 +317,127 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       refreshQueued = false;
       refresh();
     });
+  }
+
+  /** Waits for the public state, not only for the SDK's internal room object. */
+  async function waitForRoom(roomId: string, peerId?: string): Promise<void> {
+    const arrived = (state: ChatState): boolean => {
+      const room = state.rooms.find((candidate) => candidate.id === roomId);
+      return room !== undefined && (!peerId || room.directUserId === peerId);
+    };
+    if (arrived(store.getSnapshot())) return;
+
+    await new Promise<void>((resolve) => {
+      let done = false;
+      let unsubscribe = () => {};
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        unsubscribe();
+        resolve();
+      };
+      // A missing sync echo must not leave the interface waiting forever.
+      const timer = setTimeout(finish, 5000);
+      unsubscribe = store.subscribe((state) => {
+        if (
+          arrived(state) ||
+          state.connection === 'stopped' ||
+          state.connection === 'signed-out'
+        ) {
+          finish();
+        }
+      });
+    });
+  }
+
+  function existingDirect(
+    running: MatrixClient,
+    direct: Record<string, string[]>,
+    userId: string,
+  ): string | null {
+    return findDirectRoom(direct, userId, (roomId) => {
+      const room = running.getRoom(roomId);
+      return {
+        own: room?.getMyMembership() ?? null,
+        peer: room?.getMember(userId)?.membership ?? null,
+      };
+    });
+  }
+
+  async function openDirectExclusive(userId: string): Promise<string | null> {
+    const running = client;
+    if (
+      stopped ||
+      !running ||
+      !sdk ||
+      userId === options.userId ||
+      !isMatrixUserId(userId)
+    ) {
+      return null;
+    }
+
+    let direct: Record<string, string[]>;
+    try {
+      // Before the first sync this reads the server; afterwards it uses its echo.
+      direct = asDirectMap(await running.getAccountDataFromServer(directEventType));
+    } catch {
+      // Without the current map, reusing a room and preserving entries is unsafe.
+      return null;
+    }
+
+    const existing = existingDirect(running, direct, userId);
+    if (existing) {
+      queueRefresh();
+      await waitForRoom(existing, userId);
+      return stopped ? null : existing;
+    }
+
+    let roomId: string;
+    try {
+      const created = await running.createRoom({
+        is_direct: true,
+        invite: [userId],
+        preset: sdk.Preset.TrustedPrivateChat,
+        // This app has no encryption; in particular no encryption state event.
+        initial_state: [],
+      });
+      roomId = created.room_id;
+      if (!roomId) return null;
+    } catch {
+      return null;
+    }
+
+    let marked = false;
+    try {
+      // Re-read after the creation request so entries from other clients survive.
+      const latest = asDirectMap(await running.getAccountDataFromServer(directEventType));
+      const roomIds = latest[userId] ?? [];
+      latest[userId] = roomIds.includes(roomId) ? roomIds : [...roomIds, roomId];
+      await running.setAccountData(directEventType, latest);
+      marked = true;
+    } catch {
+      // Creation and labeling are separate requests. The new room is usable even
+      // if labeling fails, so navigation still gets its id; until another client
+      // repairs m.direct it can appear as a normal room instead of a DM.
+    }
+
+    queueRefresh();
+    await waitForRoom(roomId, marked ? userId : undefined);
+    return stopped ? null : roomId;
+  }
+
+  /** Serializes calls for one peer so two clicks can not create two rooms. */
+  function openDirect(userId: string): Promise<string | null> {
+    const pending = directOpenings.get(userId);
+    if (pending) return pending;
+    const opening = openDirectExclusive(userId)
+      .catch((): null => null)
+      .finally((): void => {
+        directOpenings.delete(userId);
+      });
+    directOpenings.set(userId, opening);
+    return opening;
   }
 
   function findEvent(room: Room, messageId: string): MatrixEvent | undefined {
@@ -240,8 +455,15 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     }
     if (stopped) return;
 
-    const {ClientEvent, HttpApiEvent, MatrixEventEvent, RoomEvent, RoomMemberEvent, SyncState} =
-      sdk;
+    const {
+      ClientEvent,
+      HttpApiEvent,
+      MatrixEventEvent,
+      RoomEvent,
+      RoomMemberEvent,
+      RoomStateEvent,
+      SyncState,
+    } = sdk;
     const created = sdk.createClient({
       baseUrl: options.homeserverUrl,
       userId: options.userId,
@@ -281,6 +503,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     const changes: string[] = [
       ClientEvent.Room,
       ClientEvent.DeleteRoom,
+      ClientEvent.AccountData,
       RoomEvent.Timeline,
       RoomEvent.TimelineReset,
       RoomEvent.Name,
@@ -289,6 +512,9 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       RoomEvent.Redaction,
       RoomEvent.LocalEchoUpdated,
       RoomMemberEvent.Name,
+      RoomMemberEvent.Membership,
+      RoomStateEvent.Members,
+      RoomStateEvent.NewMember,
       MatrixEventEvent.Replaced,
     ];
     const emitter = created as unknown as {on(event: string, listener: () => void): void};
@@ -316,6 +542,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       selectedRoomId = roomId;
       refresh();
     },
+
+    openDirect,
 
     async loadOlder() {
       const room = selectedRoom();

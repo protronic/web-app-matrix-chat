@@ -2,12 +2,18 @@ import type {AppMenuItemExtension} from '@opencloud-eu/web-pkg';
 import {describe, expect, it, vi} from 'vitest';
 import {unref} from 'vue';
 import type {RouteRecordRaw} from 'vue-router';
+import type {UserSearchFn} from '../../src/ui/userSearch';
 
 const userStore: {user: {id: string} | null} = {user: {id: 'alice'}};
+const listUsers = vi.fn(async (_options?: unknown, _requestOptions?: unknown) => []);
+const clientService = {graphAuthenticated: {users: {listUsers}}};
+const capabilityStore = {sharingSearchMinLength: 4};
 
 vi.mock('@opencloud-eu/web-pkg', () => ({
   defineWebApplication: (app: unknown) => app,
   useUserStore: () => userStore,
+  useClientService: () => clientService,
+  useCapabilityStore: () => capabilityStore,
 }));
 vi.mock('vue3-gettext', () => ({
   useGettext: () => ({$gettext: (msgid: string) => msgid}),
@@ -48,7 +54,23 @@ describe('app definition', () => {
       redirectUri: expect.stringMatching(/\/signin-callback\.html$/),
       userId: 'alice',
       roomId: undefined,
+      searchUsers: expect.any(Function),
+      searchMinLength: 4,
     });
+  });
+
+  it('provides a lazy Graph user search and the sharing minimum length', async () => {
+    listUsers.mockClear();
+    const props = viewProps(setup().routes);
+    expect(props.searchMinLength).toBe(4);
+    expect(listUsers).not.toHaveBeenCalled();
+
+    const signal = new AbortController().signal;
+    await (props.searchUsers as UserSearchFn)('den', signal);
+    expect(listUsers).toHaveBeenCalledWith(
+      {search: '"den"', orderBy: ['displayName']},
+      {signal},
+    );
   });
 
   it('passes the room of the address to the view', () => {

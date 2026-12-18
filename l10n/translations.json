@@ -1,6 +1,18 @@
 {
   "de": {
     "Chat": "Chat",
+    "New conversation": "Neue Unterhaltung",
+    "Close": "Schließen",
+    "Name or username": "Name oder Benutzername",
+    "Enter at least %{count} characters to search.": "Bitte mindestens %{count} Zeichen eingeben, um zu suchen.",
+    "Searching for users …": "Benutzer werden gesucht …",
+    "No users found.": "Keine Benutzer gefunden.",
+    "The user search failed. Please try again.": "Die Benutzersuche ist fehlgeschlagen. Bitte erneut versuchen.",
+    "Opening the conversation …": "Die Unterhaltung wird geöffnet …",
+    "Search results": "Suchergebnisse",
+    "The conversation could not be created. Please try again.": "Die Unterhaltung konnte nicht angelegt werden. Bitte erneut versuchen.",
+    "No chat address can be formed for %{name} (username \"%{username}\"). Please choose another person.": "Für %{name} lässt sich keine Chat-Adresse bilden (Benutzername „%{username}“). Bitte wähle eine andere Person.",
+    "%{name} has not opened the chat yet. Messages will appear there as soon as the chat is opened for the first time.": "%{name} hat den Chat noch nicht geöffnet. Die Nachrichten erscheinen dort, sobald der Chat zum ersten Mal geöffnet wird.",
     "The chat is not set up yet.": "Der Chat ist noch nicht eingerichtet.",
     "The address of the Matrix homeserver is missing. An administrator has to enter it as \"homeserverUrl\" in the configuration of the app \"matrix-chat\" (apps.yaml), for example https://matrix.example.org.": "Die Adresse des Matrix-Homeservers fehlt. Ein Administrator muss sie als „homeserverUrl“ in der Konfiguration der App „matrix-chat“ (apps.yaml) eintragen, zum Beispiel https://matrix.example.org.",
     "The address of the Matrix homeserver is not valid. An administrator has to enter it as \"homeserverUrl\" in the configuration of the app \"matrix-chat\" (apps.yaml): a complete address starting with https:// and without user name, password, query or fragment, for example https://matrix.example.org.": "Die Adresse des Matrix-Homeservers ist ungültig. Ein Administrator muss sie als „homeserverUrl“ in der Konfiguration der App „matrix-chat“ (apps.yaml) eintragen: eine vollständige Adresse, die mit https:// beginnt und weder Benutzername, Passwort, Query noch Fragment enthält, zum Beispiel https://matrix.example.org.",
