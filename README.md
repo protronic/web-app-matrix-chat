@@ -24,16 +24,21 @@ Namenssuche). Räume je Space, Dateien und Benachrichtigungen folgen in spätere
   Eingabe. Die Kopfzeile zeigt danach das Matrix-Konto (`@<benutzername>:<servername>`) und
   „Abmelden“.
 - **Raumliste** mit Name, letzter Nachricht, Zeit und Ungelesen-Zähler, neueste Aktivität zuerst.
-  Spaces sind keine Chat-Räume und erscheinen nicht in der Liste.
-- **Einladungen** über der Raumliste, mit „Annehmen“ und „Ablehnen“.
+  Räume ohne eigenen Namen werden sprachneutral nach ihren beigetretenen oder eingeladenen
+  Mitgliedern benannt; ohne solche Mitglieder erscheint „Raum ohne Namen“. Spaces sind keine
+  Chat-Räume und erscheinen nicht in der Liste.
+- **Einladungen** über der Raumliste, mit „Annehmen“ und „Ablehnen“. Nach dem Annehmen laden sie
+  den vorhandenen Verlauf automatisch nach, soweit die erste Seite noch nicht gefüllt ist.
 - **Neue Unterhaltung** über der Raumliste und im Leerzustand: Die Namenssuche verwendet denselben
   Benutzerverzeichnis-Dienst wie der Teilen-Dialog. Ausgewählt werden kann nur ein Treffer; eine
   vorhandene Direktnachricht wird wiederverwendet, sonst legt die App eine an und öffnet sie. Der
-  Raumname ist der Name der anderen Person. Hat diese den Chat noch nicht geöffnet, erklärt ein
-  dezenter Hinweis, wann die Nachrichten dort erscheinen.
+  Raumname ist der Name aus dem Mitglieds-Ereignis oder, solange die andere Person nur eingeladen
+  ist, ihr Profil-Anzeigename; ohne beides gilt der lokale Teil der Matrix-Adresse. Hat diese den
+  Chat noch nicht geöffnet, erklärt ein dezenter Hinweis, wann die Nachrichten dort erscheinen.
 - **Verlauf** des gewählten Raums mit Tagestrennern, Nachladen älterer Nachrichten und
-  Gelesen-Markierung. Bearbeitete Nachrichten zeigen ihren aktuellen Text mit dem Hinweis
-  „bearbeitet“.
+  Gelesen-Markierung. Beim Öffnen füllt die App eine unvollständige erste Seite automatisch auf,
+  bis sie voll ist oder der Anfang erreicht ist; der Knopf lädt alles Weitere. Bearbeitete
+  Nachrichten zeigen ihren aktuellen Text mit dem Hinweis „bearbeitet“.
 - **Schreiben** von Textnachrichten: Enter sendet, Umschalt+Enter beginnt eine neue Zeile. Die
   Nachricht erscheint sofort; schlägt das Senden fehl, lässt sie sich erneut senden oder verwerfen.
 - **Verweis auf Element Web**, wenn dessen Adresse konfiguriert ist: „Element öffnen“ allgemein
@@ -297,6 +302,12 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Einladungen lassen sich annehmen und ablehnen.
 - [ ] Raumwahl, „Zurück“ und Neuladen funktionieren unter `/matrix-chat/<Raum-Id>`.
 - [ ] „In Element öffnen“ führt in Element Web zum richtigen Raum.
+- [ ] `lynn` beginnt eine neue Unterhaltung mit `dennis` und schreibt; `dennis` nimmt die Einladung
+      an und sieht die Nachricht sofort, ohne „Ältere Nachrichten laden“ zu klicken.
+- [ ] Die Unterhaltung mit einem eingeladenen Gegenüber, das ein Konto hat, trägt dessen
+      Anzeigenamen in der Raumliste und im Titel.
+- [ ] Die Raumliste enthält in der deutschen Oberfläche keine englischen Raumnamen; Räume ohne
+      eigene Namen verwenden ihre Mitglieder oder „Raum ohne Namen“.
 
 **Direktnachrichten**
 

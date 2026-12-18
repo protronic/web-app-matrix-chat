@@ -3,6 +3,7 @@ import {AuthError} from '../../src/auth/errors';
 import {createAuthorizedFetch} from '../../src/matrix/authFetch';
 import {createMediaLoader, mediaUrl} from '../../src/matrix/media';
 import {describeEvent, type RawEvent} from '../../src/matrix/messages';
+import {formatRoomMemberNames} from '../../src/matrix/roomName';
 import {createStore} from '../../src/matrix/store';
 import {createMockHomeserver} from '../mocks/homeserver';
 
@@ -27,6 +28,17 @@ describe('store', () => {
     unsubscribe();
     store.set({count: 2});
     expect(seen).toEqual([1]);
+  });
+});
+
+describe('formatRoomMemberNames', () => {
+  it('uses neutral punctuation and a numeric suffix instead of English words', () => {
+    expect(formatRoomMemberNames(['Alice', 'Bob'])).toBe('Alice, Bob');
+    expect(formatRoomMemberNames(['Alice', 'Bob', 'Carol', 'Dave'])).toBe(
+      'Alice, Bob, Carol +1',
+    );
+    expect(formatRoomMemberNames(['Alice'], 3)).toBe('Alice +2');
+    expect(formatRoomMemberNames(['', '  '])).toBe('');
   });
 });
 

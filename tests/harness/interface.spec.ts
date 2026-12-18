@@ -125,6 +125,33 @@ test.describe('room list', () => {
     expect(homeserver.rooms.get('!inv:x').membership).toBe('join');
   });
 
+  test('accepts an invitation and fills the history without a click on Load older', async ({
+    page,
+    homeserver,
+  }) => {
+    homeserver.addInvite({
+      id: '!inv:x',
+      name: 'Planning',
+      inviter: bob,
+      inviterName: 'Bob',
+      events: manyMessages(70),
+    });
+    await page.goto(chatUrl());
+    await signIn(page);
+    await page.getByRole('button', {name: 'Accept the invitation to Planning'}).click();
+
+    await expect(page).toHaveURL(/#\/!inv:x$/);
+    await expect(message(page, 'Message 70')).toBeVisible();
+    await expect(message(page, 'Message 41')).toBeVisible();
+    await expect(message(page, 'Message 40')).toHaveCount(0);
+    expect(await distanceFromEnd(page)).toBeLessThan(2);
+    const requests = homeserver.requests.filter(
+      (request) => request.method === 'GET' && /\/messages\?/.test(request.url),
+    );
+    expect(requests).toHaveLength(1);
+    expect(new URL(requests[0].url).searchParams.get('limit')).toBe('30');
+  });
+
   test('declines an invitation: it is gone', async ({page, homeserver}) => {
     homeserver.addRoom({id: '!a:x', name: 'Alpha'});
     homeserver.addInvite({id: '!inv:x', name: 'Planning', inviter: bob, inviterName: 'Bob'});
@@ -152,6 +179,32 @@ test.describe('room list', () => {
     expectOnlyFailedRequests(pageErrors);
     await page.getByRole('button', {name: 'Accept the invitation to Planning'}).click();
     await expect(page.getByTestId('matrix-chat-room-title')).toHaveText('Planning');
+  });
+
+  test('uses neutral member names and the translated fallback in German', async ({
+    page,
+    homeserver,
+  }) => {
+    const carol = '@carol:matrix.example.org';
+    homeserver.addRoom({
+      id: '!group:x',
+      members: {
+        [bob]: {membership: 'invite'},
+        [carol]: {membership: 'invite', displayName: 'Carol'},
+      },
+    });
+    homeserver.addRoom({id: '!empty:x'});
+    homeserver.addInvite({id: '!inv:x', inviter: bob, inviterName: 'Bob'});
+    await page.goto(chatUrl({lang: 'de'}));
+    await signIn(page);
+
+    const names = page.locator('.matrix-chat-room-name');
+    await expect(names).toHaveText(['Raum ohne Namen', 'bob, Carol']);
+    expect((await names.allTextContents()).join(' ')).not.toMatch(
+      /Empty room|Inviting|\band\b|\bothers\b/,
+    );
+    await expect(page.getByTestId('matrix-chat-invite')).toContainText('Bob');
+    await expect(page.getByTestId('matrix-chat-invite')).not.toContainText('Empty room');
   });
 });
 

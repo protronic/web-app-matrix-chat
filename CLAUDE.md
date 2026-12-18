@@ -66,7 +66,8 @@ ein eigener Dienst und gehört nicht hierher.
   hält den Zustand aktuell, `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
   der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab, `media.ts`
   lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und findet
-  vorhandene Räume. Nur `sdk.ts` importiert das SDK und wird per `import()` geladen;
+  vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Nur `sdk.ts` importiert
+  das SDK und wird per `import()` geladen;
   außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token: `authFetch.ts`
   setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt im Build die
   Verschlüsselung des SDK (`vite.config.ts`).

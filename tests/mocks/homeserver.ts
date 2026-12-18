@@ -105,6 +105,8 @@ type MockRoom = {
   streamPositions: number[];
   /** Stripped state of an invitation. */
   inviteState: Array<Pick<MockEvent, 'type' | 'sender' | 'content' | 'state_key'>>;
+  /** The first joined sync after accepting an invitation is still due. */
+  joinPending: boolean;
   unread: number;
   /** Stream position of the last change of membership, counter or receipts. */
   changedAt: number;
@@ -424,6 +426,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       events: [],
       streamPositions: [],
       inviteState: [],
+      joinPending: false,
       unread: input.unread ?? 0,
       changedAt: 0,
     };
@@ -496,7 +499,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     accounts.set(accountId, displayName);
   }
 
-  /** Invites the user to a room. */
+  /** Invites the user to a room, optionally with history that is hidden until the join. */
   function addInvite(input: {
     id: string;
     name?: string;
@@ -505,6 +508,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     space?: boolean;
     /** Marks the signed-in user's invite event as a direct message. */
     direct?: boolean;
+    /** Events before the invitation, oldest first; they become visible after joining. */
+    events?: MockEventInput[];
   }): void {
     const inviteState: MockRoom['inviteState'] = [
       {
@@ -534,15 +539,24 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         content: {name: input.name},
       });
     }
-    rooms.set(input.id, {
+    const room: MockRoom = {
       id: input.id,
       membership: 'invite',
       events: [],
       streamPositions: [],
       inviteState,
+      joinPending: false,
       unread: 0,
-      changedAt: ++stream,
-    });
+      changedAt: 0,
+    };
+    rooms.set(room.id, room);
+    // Keep the history on the server while an invite sync exposes only the
+    // stripped state. The invited user's own invite is replaced by the join.
+    for (const event of inviteState) {
+      if (event.state_key !== userId) append(room, event);
+    }
+    for (const event of input.events ?? []) append(room, event);
+    room.changedAt = ++stream;
     changed();
   }
 
@@ -574,6 +588,31 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     return typeof limit === 'number' ? limit : 10;
   }
 
+  /** A v3 summary with counts and joined heroes; invited-only peers can leave heroes empty. */
+  function roomSummary(room: MockRoom): Record<string, unknown> {
+    const members = new Map<string, string>();
+    for (const event of room.events) {
+      if (event.type !== 'm.room.member' || typeof event.state_key !== 'string') continue;
+      const membership = event.content.membership;
+      if (typeof membership === 'string') members.set(event.state_key, membership);
+    }
+    let joined = 0;
+    let invited = 0;
+    const heroes: string[] = [];
+    for (const [memberId, membership] of members) {
+      if (membership === 'join') {
+        joined += 1;
+        if (memberId !== userId) heroes.push(memberId);
+      } else if (membership === 'invite') invited += 1;
+    }
+    heroes.sort();
+    return {
+      'm.heroes': heroes.slice(0, 5),
+      'm.joined_member_count': joined,
+      'm.invited_member_count': invited,
+    };
+  }
+
   function syncResponse(params: URLSearchParams): MockResponse {
     const since = params.has('since') ? Number(params.get('since')) : null;
     const limit = timelineLimit(params.get('filter'));
@@ -584,7 +623,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     for (const room of rooms.values()) {
       const firstNew = since === null ? 0 : room.streamPositions.findIndex((at) => at > since);
       const hasNew = firstNew !== -1 && room.events.length > 0;
-      if (since !== null && !hasNew && room.changedAt <= since) continue;
+      if (since !== null && !hasNew && room.changedAt <= since && !room.joinPending) continue;
 
       if (room.membership === 'invite') {
         invite[room.id] = {invite_state: {events: room.inviteState}};
@@ -601,8 +640,15 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         continue;
       }
 
-      const from = hasNew ? Math.max(firstNew, room.events.length - limit) : room.events.length;
-      const limited = hasNew && from > firstNew;
+      const joining = room.joinPending;
+      // A fresh join can expose just our own membership event. The token
+      // points before it, so /messages supplies the hidden history afterwards.
+      const from = joining
+        ? Math.max(0, room.events.length - 1)
+        : hasNew
+          ? Math.max(firstNew, room.events.length - limit)
+          : room.events.length;
+      const limited = joining ? from > 0 : hasNew && from > firstNew;
       const timeline: Record<string, unknown> = {
         events: room.events.slice(from),
         limited,
@@ -611,7 +657,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       };
       // On a first or limited answer: the state before the timeline.
       const stateEvents = new Map<string, MockEvent>();
-      if (since === null || limited) {
+      if (since === null || limited || joining) {
         for (const event of room.events.slice(0, from)) {
           if (isState(event)) stateEvents.set(`${event.type}|${event.state_key}`, event);
         }
@@ -629,8 +675,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         ephemeral: {events: ephemeral},
         account_data: {events: []},
         unread_notifications: {notification_count: room.unread, highlight_count: 0},
-        summary: {},
+        summary: roomSummary(room),
       };
+      room.joinPending = false;
     }
 
     const accountDataEvents =
@@ -793,14 +840,16 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     if (method === 'POST' && segments[0] === 'join') {
       const room = rooms.get(segments[1]);
       if (room?.membership !== 'invite') return matrixError(403, 'M_FORBIDDEN', 'Not invited');
-      const state = room.inviteState.filter((event) => event.state_key !== userId);
       room.membership = 'join';
-      for (const event of state) append(room, event);
+      // The historical events are already stored. The next sync supplies a
+      // limited timeline and its prev_batch instead of replaying invite state.
       append(room, {
         type: 'm.room.member',
+        sender: userId,
         state_key: userId,
         content: {membership: 'join', displayname: userId.slice(1).split(':')[0]},
       });
+      room.joinPending = true;
       room.changedAt = stream;
       changed();
       return json(200, {room_id: room.id});

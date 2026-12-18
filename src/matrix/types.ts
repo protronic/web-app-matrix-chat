@@ -105,10 +105,12 @@ export type Timeline = {
   roomId: string;
   /** Oldest first. */
   messages: Message[];
-  /** There are older messages that `loadOlder` can fetch. */
+  /** There are older messages that `loadOlder` or automatic backfill can fetch. */
   hasMore: boolean;
-  /** Older messages are being fetched. */
+  /** Older messages are being fetched manually or automatically. */
   loadingMore: boolean;
+  /** The opening is being filled automatically; the view stays at its end. */
+  autoLoading: boolean;
   /** The invited DM peer has no Matrix account (profile answered 404 M_NOT_FOUND). */
   peerWithoutAccount: boolean;
 };

@@ -129,7 +129,10 @@ watch(
       if (previous.hasMore && !timeline.hasMore && document.activeElement === document.body) {
         element.focus();
       }
-      if (wasAtEnd || (added && latest.own)) {
+      // Automatic filling is not manual pagination: even if the user scrolled
+      // up, the opening stays at the newest message. The previous flag also
+      // covers the final update that clears it.
+      if (wasAtEnd || timeline.autoLoading || previous.autoLoading || (added && latest.own)) {
         scrollToEnd();
         return;
       }

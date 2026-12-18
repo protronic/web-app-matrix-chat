@@ -1,8 +1,15 @@
-import type {EventType, MatrixClient, MatrixEvent, Room} from 'matrix-js-sdk/lib/matrix.js';
+import type {
+  EventType,
+  MatrixClient,
+  MatrixEvent,
+  Room,
+  RoomNameState,
+} from 'matrix-js-sdk/lib/matrix.js';
 import type {FetchLike} from '../auth/oidc';
 import {type AccessTokenSource, createAuthorizedFetch} from './authFetch';
 import {findDirectRoom, localpart} from './direct';
 import {describeEvent} from './messages';
+import {formatRoomMemberNames} from './roomName';
 import {createStore, type ReadableStore} from './store';
 import {
   type ChatState,
@@ -31,8 +38,10 @@ export type ChatClientOptions = {
   loadSdk?: () => Promise<MatrixSdk>;
   /** Messages per room in the first answer of the homeserver. */
   initialSyncLimit?: number;
-  /** Messages fetched by one `loadOlder`. */
+  /** Messages fetched by one `loadOlder` or automatic backfill round. */
   pageSize?: number;
+  /** Name for a room without a name or other joined/invited members. */
+  emptyRoomName?: string;
 };
 
 /**
@@ -70,6 +79,9 @@ const tokenPlaceholder = 'managed-by-the-session';
 
 const loadSdk = (): Promise<MatrixSdk> => import('./sdk');
 const directEventType = 'm.direct' as EventType.Direct;
+const roomNameEventType = 'm.room.name' as EventType.RoomName;
+/** A broken or unexpectedly talkative server can not keep an opening busy forever. */
+const maxAutoBackfillRounds = 50;
 
 /** Filters untrusted account data to the shape specified for `m.direct`. */
 function asDirectMap(content: unknown): Record<string, string[]> {
@@ -104,7 +116,17 @@ function isMissingProfile(error: unknown): boolean {
   );
 }
 
-type ProfileResult = 'available' | 'missing' | 'unknown';
+type ProfileResult = {
+  status: 'available' | 'missing' | 'unknown';
+  displayName?: string;
+};
+
+type AutoBackfill = {
+  selection: number;
+  roomId: string;
+  started: boolean;
+  running: boolean;
+};
 
 /**
  * Starts the Matrix client for a session and keeps the state up to date until
@@ -115,6 +137,7 @@ type ProfileResult = 'available' | 'missing' | 'unknown';
  */
 export function startChatClient(options: ChatClientOptions): ChatClient {
   const store = createStore<ChatState>({...emptyChatState, connection: 'loading'});
+  const initialSyncLimit = options.initialSyncLimit ?? 20;
   const pageSize = options.pageSize ?? 30;
 
   let sdk: MatrixSdk | null = null;
@@ -122,8 +145,16 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   let stopped = false;
   let connection: ConnectionState = 'loading';
   let selectedRoomId: string | null = null;
+  let selectionVersion = 0;
   let refreshQueued = false;
-  const loadingOlder = new Set<string>();
+  /** The owner token prevents an old request from clearing a newer one. */
+  const loadingOlder = new Map<string, symbol>();
+  /** Room object and membership as they were after the last completed sync. */
+  const syncedRooms = new Map<string, {room: Room; membership: string}>();
+  /** The one automatic backfill allowed for the current selection. */
+  let autoBackfill: AutoBackfill | null = null;
+  /** Normalized SDK names, used only when lazy loading left no member names. */
+  const normalizedRoomNames = new WeakMap<Room, {name: string; fromSdkNames: boolean}>();
   const directOpenings = new Map<string, Promise<string | null>>();
   const profileChecks = new Map<string, Promise<ProfileResult>>();
   const profileResults = new Map<string, ProfileResult>();
@@ -133,6 +164,9 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     if (stopped) return;
     stopped = true;
     connection = finalState;
+    autoBackfill = null;
+    syncedRooms.clear();
+    loadingOlder.clear();
     const running = client;
     client = null;
     if (running) {
@@ -171,7 +205,70 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     if (typeof displayName === 'string' && displayName.trim() !== '' && displayName !== userId) {
       return displayName;
     }
+    const profileName = profileResults.get(userId)?.displayName;
+    if (profileName) return profileName;
     return localpart(userId) || userId;
+  }
+
+  /** Names of the other joined or invited members in stable address order. */
+  function roomMemberNames(room: Room): string[] {
+    return room
+      .getMembers()
+      .filter(
+        (member) =>
+          member.userId !== options.userId &&
+          (member.membership === 'join' || member.membership === 'invite'),
+      )
+      .sort((a, b) => (a.userId < b.userId ? -1 : a.userId > b.userId ? 1 : 0))
+      .map((member) => {
+        const name = member.name.trim();
+        return name !== '' && name !== member.userId
+          ? name
+          : localpart(member.userId) || member.userId;
+      });
+  }
+
+  /** Names an unnamed room from its current members, not from SDK heroes. */
+  function unnamedRoomName(room: Room): string {
+    return (
+      formatRoomMemberNames(roomMemberNames(room)) || options.emptyRoomName || 'Unnamed room'
+    );
+  }
+
+  /** Normalizes generated SDK names, with a state-based fallback for empty ones. */
+  function generateRoomName(room: Room, state: RoomNameState): string | null {
+    if (!sdk) return null;
+    if (state.type === sdk.RoomNameType.Actual) {
+      normalizedRoomNames.delete(room);
+      return null;
+    }
+    // Heroes are useful when lazy loading omitted every other member. If the
+    // state has members, it remains authoritative and includes invitees too.
+    if (
+      state.type === sdk.RoomNameType.Generated &&
+      state.names.length > 0 &&
+      roomMemberNames(room).length === 0
+    ) {
+      const name = formatRoomMemberNames(state.names, state.count);
+      normalizedRoomNames.set(room, {name, fromSdkNames: true});
+      return name;
+    }
+    const name = unnamedRoomName(room);
+    normalizedRoomNames.set(room, {name, fromSdkNames: false});
+    return name;
+  }
+
+  /** Keeps explicit names and aliases, and replaces every generated SDK name. */
+  function roomDisplayName(room: Room): string {
+    const name = room.currentState
+      .getStateEvents(roomNameEventType, '')
+      ?.getContent().name;
+    if (typeof name === 'string' && name.trim() !== '') return name;
+    const alias = room.getCanonicalAlias();
+    if (alias) return alias;
+    const normalized = normalizedRoomNames.get(room);
+    if (normalized?.fromSdkNames && normalized.name === room.name) return normalized.name;
+    return unnamedRoomName(room);
   }
 
   function toMessage(room: Room, event: MatrixEvent): Message | null {
@@ -221,7 +318,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     const peerId = directPeer(room.roomId);
     return {
       id: room.roomId,
-      name: peerId ? directName(room, peerId) : room.name,
+      name: peerId ? directName(room, peerId) : roomDisplayName(room),
       ...(peerId ? {directUserId: peerId} : {}),
       lastMessage,
       // Without anything to show, the latest event of any kind counts (0 if there is none).
@@ -237,7 +334,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     return {
       roomId: room.roomId,
       // An incoming DM carries `is_direct` on our own invite member event.
-      roomName: directInviter ? directName(room, directInviter) : room.name,
+      roomName: directInviter ? directName(room, directInviter) : roomDisplayName(room),
       isSpace: room.isSpaceRoom(),
       inviterId,
       inviterName: directInviter ? directName(room, directInviter) : memberName(room, inviterId),
@@ -256,13 +353,22 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     if (!running || !peerId || profileChecks.has(peerId)) return;
 
     const check = running.getProfileInfo(peerId).then(
-      (): ProfileResult => 'available',
-      (error: unknown): ProfileResult => (isMissingProfile(error) ? 'missing' : 'unknown'),
+      (profile): ProfileResult => {
+        const displayName = profile.displayname;
+        return {
+          status: 'available',
+          ...(typeof displayName === 'string' && displayName.trim() !== '' ? {displayName} : {}),
+        };
+      },
+      (error: unknown): ProfileResult => ({
+        status: isMissingProfile(error) ? 'missing' : 'unknown',
+      }),
     );
     profileChecks.set(peerId, check);
     void check.then((result) => {
       profileResults.set(peerId, result);
-      if (selectedRoomId === room.roomId) queueRefresh();
+      // The name belongs to the room list too, not only to the selected title.
+      queueRefresh();
     });
   }
 
@@ -274,10 +380,14 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       messages: events.map((event) => toMessage(room, event)).filter((message) => message !== null),
       // The token alone does not tell: servers hand one out even at the start of a room.
       hasMore:
-        room.oldState.paginationToken !== null &&
+        typeof room.oldState.paginationToken === 'string' &&
         !events.some((event) => event.getType() === 'm.room.create'),
       loadingMore: loadingOlder.has(room.roomId),
-      peerWithoutAccount: peerId !== null && profileResults.get(peerId) === 'missing',
+      autoLoading:
+        autoBackfill?.selection === selectionVersion &&
+        autoBackfill.roomId === room.roomId &&
+        autoBackfill.running,
+      peerWithoutAccount: peerId !== null && profileResults.get(peerId)?.status === 'missing',
     };
   }
 
@@ -287,11 +397,118 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     return room?.getMyMembership() === 'join' ? room : null;
   }
 
+  /** Whether this exact room object has completed a sync as a joined room. */
+  function isSyncedJoin(room: Room): boolean {
+    const synced = syncedRooms.get(room.roomId);
+    return (
+      synced?.room === room && synced.membership === 'join' && room.getMyMembership() === 'join'
+    );
+  }
+
+  /** Shares the request, loading state and error handling with manual pagination. */
+  async function fetchOlder(room: Room): Promise<boolean> {
+    const running = client;
+    if (stopped || !running || loadingOlder.has(room.roomId) || !toTimeline(room).hasMore) {
+      return false;
+    }
+    const before = [...liveEvents(room)];
+    const beforeIds = new Set(
+      before.map((event) => event.getId()).filter((id): id is string => typeof id === 'string'),
+    );
+    const beforeEvents = new Set(before);
+    const owner = Symbol(room.roomId);
+    loadingOlder.set(room.roomId, owner);
+    refresh();
+    let added = false;
+    try {
+      await running.scrollback(room, pageSize);
+      added = liveEvents(room).some((event) => {
+        const id = event.getId();
+        return typeof id === 'string' ? !beforeIds.has(id) : !beforeEvents.has(event);
+      });
+    } catch {
+      // The connection state tells; manual pagination can try again later.
+    } finally {
+      if (loadingOlder.get(room.roomId) === owner) loadingOlder.delete(room.roomId);
+      refresh();
+    }
+    return added && !stopped && client === running;
+  }
+
+  /** Fills one opening until a full page, the beginning, or a stopping condition. */
+  async function fillOpening(opening: AutoBackfill, room: Room): Promise<void> {
+    try {
+      for (let round = 0; round < maxAutoBackfillRounds; round++) {
+        if (
+          stopped ||
+          !client ||
+          autoBackfill !== opening ||
+          opening.selection !== selectionVersion ||
+          selectedRoomId !== opening.roomId
+        ) {
+          return;
+        }
+        const current = selectedRoom();
+        if (!current || current.roomId !== opening.roomId || !isSyncedJoin(current)) return;
+        room = current;
+        const timeline = toTimeline(room);
+        if (!timeline.hasMore || timeline.messages.length >= initialSyncLimit) return;
+        // No new events, an error, or a concurrent request ends this opening.
+        if (!(await fetchOlder(room))) return;
+      }
+    } catch {
+      // A failed round must not become an unhandled rejection or a retry loop.
+    } finally {
+      if (autoBackfill === opening) {
+        opening.running = false;
+        refresh();
+      }
+    }
+  }
+
+  /** Starts at most one automatic backfill after a selected room's first sync. */
+  function maybeAutoBackfill(room: Room): void {
+    if (
+      stopped ||
+      !client ||
+      selectedRoomId !== room.roomId ||
+      !isSyncedJoin(room) ||
+      loadingOlder.has(room.roomId) ||
+      (autoBackfill?.selection === selectionVersion && autoBackfill.started)
+    ) {
+      return;
+    }
+
+    // Only now is the timeline known: an invited room can look joined before
+    // its first joined sync, with an empty timeline and no usable token yet.
+    const opening: AutoBackfill = {
+      selection: selectionVersion,
+      roomId: room.roomId,
+      started: true,
+      running: false,
+    };
+    autoBackfill = opening;
+    const timeline = toTimeline(room);
+    if (!timeline.hasMore || timeline.messages.length >= initialSyncLimit) return;
+    opening.running = true;
+    void fillOpening(opening, room);
+  }
+
   function refresh(): void {
     if (stopped) return;
     if (!client) {
       store.set({...emptyChatState, connection});
       return;
+    }
+    // A membership change before the next sync must not make an empty join
+    // timeline look like a completed joined sync.
+    for (const [roomId, synced] of syncedRooms) {
+      if (
+        client.getRoom(roomId) !== synced.room ||
+        synced.room.getMyMembership() !== synced.membership
+      ) {
+        syncedRooms.delete(roomId);
+      }
     }
     const rooms: RoomSummary[] = [];
     const invites: Invite[] = [];
@@ -299,14 +516,17 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       const membership = room.getMyMembership();
       if (membership === 'invite') invites.push(toInvite(room));
       // Spaces group rooms; they are no chat rooms themselves.
-      else if (membership === 'join' && !room.isSpaceRoom()) rooms.push(toSummary(room));
+      else if (membership === 'join' && !room.isSpaceRoom()) {
+        rooms.push(toSummary(room));
+        // Every invited DM peer in the list gets one cached profile lookup.
+        checkPeerProfile(room);
+      }
     }
     rooms.sort((a, b) => b.lastActivity - a.lastActivity || a.name.localeCompare(b.name));
     invites.sort((a, b) => a.roomName.localeCompare(b.roomName));
     const room = selectedRoom();
-    // Profile lookups are deliberately limited to the selected DM.
-    if (room) checkPeerProfile(room);
     store.set({connection, rooms, invites, timeline: room ? toTimeline(room) : null});
+    if (room) maybeAutoBackfill(room);
   }
 
   /** Many events of the SDK arrive in one go; the state is built once after them. */
@@ -482,12 +702,20 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       timelineSupport: true,
       // Calls are left to Element Web.
       disableVoip: true,
+      roomNameGenerator: (roomId, state) => {
+        const room = client?.getRoom(roomId);
+        return room ? generateRoomName(room, state) : null;
+      },
     });
     client = created;
 
     created.on(ClientEvent.Sync, (state, _previous, data) => {
       if (state === SyncState.Prepared || state === SyncState.Syncing) {
         connection = 'ready';
+        // Sync emits this only after the response has been injected into rooms.
+        for (const room of created.getRooms()) {
+          syncedRooms.set(room.roomId, {room, membership: room.getMyMembership()});
+        }
       } else if (state === SyncState.Error) {
         const errcode = (data?.error as {errcode?: unknown} | undefined)?.errcode;
         if (errcode === 'M_UNKNOWN_TOKEN') return signedOut();
@@ -522,7 +750,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
 
     try {
       await created.startClient({
-        initialSyncLimit: options.initialSyncLimit ?? 20,
+        initialSyncLimit,
         lazyLoadMembers: true,
       });
     } catch {
@@ -539,7 +767,12 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
 
     selectRoom(roomId) {
       if (stopped) return;
-      selectedRoomId = roomId;
+      if (selectedRoomId !== roomId) {
+        selectedRoomId = roomId;
+        selectionVersion += 1;
+        // Selecting a room again is a new opening; refreshes are not.
+        autoBackfill = null;
+      }
       refresh();
     },
 
@@ -547,18 +780,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
 
     async loadOlder() {
       const room = selectedRoom();
-      if (!client || !room || loadingOlder.has(room.roomId)) return;
-      if (!toTimeline(room).hasMore) return;
-      loadingOlder.add(room.roomId);
-      refresh();
-      try {
-        await client.scrollback(room, pageSize);
-      } catch {
-        // Not reachable: the connection state tells; the next call tries again.
-      } finally {
-        loadingOlder.delete(room.roomId);
-        refresh();
-      }
+      if (room) await fetchOlder(room);
     },
 
     sendText(text) {

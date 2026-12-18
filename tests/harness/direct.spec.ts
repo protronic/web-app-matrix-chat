@@ -174,6 +174,26 @@ test('creates and reuses a DM with the keyboard and names it after the peer', as
   expectOnlyFailedRequests(pageErrors);
 });
 
+test('shows the profile display name of an invited DM peer in the list and title', async ({
+  page,
+  homeserver,
+}) => {
+  homeserver.addAccount(bob, 'Bob Example');
+  homeserver.addRoom({id: '!dm:x', members: {[bob]: {membership: 'invite'}}});
+  homeserver.setDirect(bob, ['!dm:x']);
+  await start(page);
+
+  const room = page.getByTestId('matrix-chat-room').filter({hasText: 'Bob Example'});
+  await expect(room).toHaveCount(1);
+  await room.click();
+  await expect(roomTitle(page)).toHaveText('Bob Example');
+  expect(
+    homeserver.requests.filter(
+      (request) => request.method === 'GET' && /\/profile\//.test(request.url),
+    ),
+  ).toHaveLength(1);
+});
+
 test('Escape closes the search and returns focus to its button', async ({
   page,
   homeserver,

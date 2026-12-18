@@ -6,7 +6,7 @@ import {
   readSession,
   writeSession,
 } from '../../src/auth/session';
-import {type ChatClient, startChatClient} from '../../src/matrix/client';
+import {type ChatClient, type ChatClientOptions, startChatClient} from '../../src/matrix/client';
 import type {ChatState} from '../../src/matrix/types';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
 
@@ -41,7 +41,7 @@ type Setup = {
   storage: KeyValueStorage;
   session: ChatSession;
   onSignedOut: ReturnType<typeof vi.fn<() => void>>;
-  start(): ChatClient;
+  start(overrides?: Partial<ChatClientOptions>): ChatClient;
 };
 
 /** A homeserver with a signed-in device, and the session for it in a storage. */
@@ -72,7 +72,7 @@ function setup(sessionExtras: Partial<ChatSession> = {refreshToken: 'first-refre
     storage,
     session,
     onSignedOut,
-    start() {
+    start(overrides = {}) {
       const client = startChatClient({
         homeserverUrl,
         userId: alice,
@@ -82,6 +82,7 @@ function setup(sessionExtras: Partial<ChatSession> = {refreshToken: 'first-refre
         onSignedOut,
         initialSyncLimit: 5,
         pageSize: 4,
+        ...overrides,
       });
       running.push(client);
       return client;
@@ -131,6 +132,10 @@ const profileRequests = (homeserver: MockHomeserver, userId = bob) =>
     (request) =>
       request.method === 'GET' &&
       decodeURIComponent(new URL(request.url).pathname).endsWith(`/profile/${userId}`),
+  );
+const historyRequests = (homeserver: MockHomeserver) =>
+  homeserver.requests.filter(
+    (request) => request.method === 'GET' && /\/messages\?/.test(request.url),
   );
 
 describe('connection', () => {
@@ -316,6 +321,45 @@ describe('rooms', () => {
     expect(renamed.rooms[0].lastMessage).toMatchObject({kind: 'room-renamed', text: 'Plans'});
   });
 
+  it('names an unnamed non-DM room after invited members instead of using Empty room', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!unnamed:x',
+      members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
+    });
+    const client = start({emptyRoomName: 'Translated empty room'});
+    const state = await ready(client);
+    expect(state.rooms[0].name).toBe('Bob');
+    expect(state.rooms[0].name).not.toBe('Empty room');
+  });
+
+  it('uses the supplied text for an unnamed room without other members', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!empty:x'});
+    const client = start({emptyRoomName: 'Translated empty room'});
+    const state = await ready(client);
+    expect(state.rooms[0].name).toBe('Translated empty room');
+  });
+
+  it('joins several member names without English SDK words and keeps a stable order', async () => {
+    const {homeserver, start} = setup();
+    const dave = '@dave:matrix.example.org';
+    const erin = '@erin:matrix.example.org';
+    homeserver.addRoom({
+      id: '!group:x',
+      members: {
+        [erin]: {membership: 'invite', displayName: 'Erin'},
+        [dave]: {membership: 'join', displayName: 'Dave'},
+        [carol]: {membership: 'invite', displayName: 'Carol'},
+        [bob]: {membership: 'invite'},
+      },
+    });
+    const client = start();
+    const state = await ready(client);
+    expect(state.rooms[0].name).toBe('bob, Carol, Dave +1');
+    expect(state.rooms[0].name).not.toMatch(/\band\b|\bothers\b|Inviting|Empty room/);
+  });
+
   it('does not list spaces', async () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({id: '!space:x', name: 'Project space', space: true});
@@ -481,7 +525,7 @@ describe('direct messages', () => {
     expect(state.invites[0].roomName).not.toBe('Empty room');
   });
 
-  it('checks only the selected invited peer once and reports a missing account', async () => {
+  it('checks an invited peer once without selection and reports a missing account', async () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!dm:x',
@@ -490,7 +534,7 @@ describe('direct messages', () => {
     homeserver.setDirect(bob, ['!dm:x']);
     const client = start();
     await ready(client);
-    expect(profileRequests(homeserver)).toHaveLength(0);
+    expect(profileRequests(homeserver)).toHaveLength(1);
 
     client.selectRoom('!dm:x');
     const missing = await until(
@@ -548,6 +592,57 @@ describe('direct messages', () => {
     expect(profileRequests(homeserver)).toHaveLength(1);
     expect(client.state.getSnapshot().timeline?.peerWithoutAccount).toBe(false);
   });
+
+  it('uses profile display names for every invited DM in the room list', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addAccount(bob, 'Bob Example');
+    homeserver.addAccount(carol, 'Carol Example');
+    homeserver.addRoom({
+      id: '!dm-bob:x',
+      members: {[bob]: {membership: 'invite'}},
+    });
+    homeserver.addRoom({
+      id: '!dm-carol:x',
+      members: {[carol]: {membership: 'invite', displayName: 'Member Carol'}},
+    });
+    homeserver.setDirect({[bob]: ['!dm-bob:x'], [carol]: ['!dm-carol:x']});
+    const client = start();
+
+    const state = await until(
+      client,
+      (current) =>
+        current.rooms.length === 2 &&
+        current.rooms.some((room) => room.name === 'Bob Example') &&
+        current.rooms.some((room) => room.name === 'Member Carol'),
+    );
+    expect(state.timeline).toBeNull();
+    expect(state.rooms.find((room) => room.id === '!dm-bob:x')?.name).toBe('Bob Example');
+    // The membership event wins over the profile, as it does for directName.
+    expect(state.rooms.find((room) => room.id === '!dm-carol:x')?.name).toBe('Member Carol');
+    expect(profileRequests(homeserver, bob)).toHaveLength(1);
+    expect(profileRequests(homeserver, carol)).toHaveLength(1);
+
+    client.selectRoom('!dm-bob:x');
+    expect(client.state.getSnapshot().rooms.find((room) => room.id === '!dm-bob:x')?.name).toBe(
+      'Bob Example',
+    );
+    client.selectRoom(null);
+    client.selectRoom('!dm-bob:x');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(profileRequests(homeserver, bob)).toHaveLength(1);
+    expect(profileRequests(homeserver, carol)).toHaveLength(1);
+  });
+
+  it('keeps the localpart when a profile has no display name', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addAccount(bob, '   ');
+    homeserver.addRoom({id: '!dm:x', members: {[bob]: {membership: 'invite'}}});
+    homeserver.setDirect(bob, ['!dm:x']);
+    const client = start();
+    await vi.waitFor(() => expect(profileRequests(homeserver)).toHaveLength(1));
+    await vi.waitFor(() => expect(client.state.getSnapshot().rooms[0]?.name).toBe('bob'));
+    expect(profileRequests(homeserver)).toHaveLength(1);
+  });
 });
 
 describe('invitations', () => {
@@ -570,6 +665,15 @@ describe('invitations', () => {
     expect(state.rooms).toEqual([]);
   });
 
+  it('names an unnamed non-direct invitation after its inviter', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addInvite({id: '!inv:x', inviter: bob, inviterName: 'Bob'});
+    const client = start({emptyRoomName: 'Translated empty room'});
+    const state = await ready(client);
+    expect(state.invites[0].roomName).toBe('Bob');
+    expect(state.invites[0].roomName).not.toBe('Empty room');
+  });
+
   it('shows an invitation that arrives later', async () => {
     const {homeserver, start} = setup();
     const client = start();
@@ -590,6 +694,38 @@ describe('invitations', () => {
     expect(state.invites).toEqual([]);
     expect(state.rooms[0]).toMatchObject({id: '!inv:x', name: 'Planning'});
     expect(homeserver.rooms.get('!inv:x')?.membership).toBe('join');
+  });
+
+  it('loads the existing history automatically after accepting an invitation', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addInvite({
+      id: '!inv:x',
+      inviter: bob,
+      inviterName: 'Bob',
+      events: Array.from({length: 70}, (_, index) => ({
+        sender: bob,
+        body: `Message ${index + 1}`,
+      })),
+    });
+    const client = start();
+    await until(client, (state) => state.invites.length === 1);
+    client.selectRoom('!inv:x');
+
+    expect(await client.acceptInvite('!inv:x')).toBe(true);
+    const state = await until(
+      client,
+      (current) =>
+        current.timeline?.roomId === '!inv:x' &&
+        current.timeline.autoLoading === false &&
+        current.timeline.messages.length >= 5 &&
+        current.timeline.messages.some((message) => message.text === 'Message 70'),
+    );
+    expect(
+      state.timeline?.messages.filter(({kind}) => kind === 'text').map(({text}) => text),
+    ).toEqual(['Message 67', 'Message 68', 'Message 69', 'Message 70']);
+    expect(state.timeline?.messages.at(-1)?.kind).toBe('member-joined');
+    expect(historyRequests(homeserver)).toHaveLength(1);
+    expect(new URL(historyRequests(homeserver)[0].url).searchParams.get('limit')).toBe('4');
   });
 
   it('declines an invitation: it disappears', async () => {
@@ -698,6 +834,121 @@ describe('history', () => {
     expect(state.timeline.messages.at(-1)).toMatchObject({senderName: 'Carol', own: false});
   });
 
+  it('automatically fills an incomplete page on opening, once per selection', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: {[bob]: 'Bob'},
+      events: [
+        ...Array.from({length: 10}, (_, index) => ({
+          sender: bob,
+          body: `Message ${index + 1}`,
+        })),
+        ...Array.from({length: 5}, () => ({
+          type: 'm.reaction',
+          sender: bob,
+          content: {},
+        })),
+      ],
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+
+    const state = await until(
+      client,
+      (current) =>
+        historyRequests(homeserver).length === 2 &&
+        current.timeline?.autoLoading === false &&
+        current.timeline.messages.length >= 5,
+    );
+    expect(
+      state.timeline.messages.filter(({kind}) => kind === 'text').map(({text}) => text),
+    ).toEqual(Array.from({length: 8}, (_, index) => `Message ${index + 3}`));
+    expect(state.timeline).toMatchObject({hasMore: true, loadingMore: false, autoLoading: false});
+    expect(historyRequests(homeserver)).toHaveLength(2);
+    for (const request of historyRequests(homeserver)) {
+      expect(new URL(request.url).searchParams.get('limit')).toBe('4');
+    }
+
+    // Refreshes and selecting the already selected room do not start another opening.
+    client.selectRoom('!a:x');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(historyRequests(homeserver)).toHaveLength(2);
+  });
+
+  it('does not request history when the beginning is already visible', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!begin:x',
+      members: {[bob]: 'Bob'},
+      events: [{sender: bob, body: 'Only message'}],
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!begin:x');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(client.state.getSnapshot().timeline).toMatchObject({hasMore: false});
+    expect(
+      client.state.getSnapshot().timeline?.messages.some(({kind}) => kind === 'room-created'),
+    ).toBe(true);
+    expect(historyRequests(homeserver)).toHaveLength(0);
+  });
+
+  it('automatically backfills until the beginning of the room', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      members: {[bob]: 'Bob'},
+      events: [
+        {sender: bob, body: 'First'},
+        {sender: bob, body: 'Second'},
+        {type: 'm.reaction', sender: bob, content: {}},
+        {type: 'm.reaction', sender: bob, content: {}},
+      ],
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    const state = await until(
+      client,
+      (current) =>
+        historyRequests(homeserver).length === 1 &&
+        current.timeline?.autoLoading === false &&
+        current.timeline.hasMore === false,
+    );
+    expect(state.timeline?.messages[0]?.kind).toBe('room-created');
+    expect(
+      state.timeline?.messages.filter(({kind}) => kind === 'text').map(({text}) => text),
+    ).toEqual(['First', 'Second']);
+    expect(historyRequests(homeserver)).toHaveLength(1);
+  });
+
+  it('stops automatic backfill after an empty chunk even if the server sends a token', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      members: {[bob]: 'Bob'},
+      events: [
+        ...Array.from({length: 10}, (_, index) => ({sender: bob, body: `Message ${index + 1}`})),
+        ...Array.from({length: 5}, () => ({type: 'm.reaction', sender: bob, content: {}})),
+      ],
+    });
+    homeserver.failNextMatching(/\/messages$/, 200, {start: 't13', chunk: [], end: 't12'});
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    await until(
+      client,
+      (current) =>
+        historyRequests(homeserver).length === 1 && current.timeline?.autoLoading === false,
+    );
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(historyRequests(homeserver)).toHaveLength(1);
+    expect(client.state.getSnapshot().timeline?.autoLoading).toBe(false);
+  });
+
   it('loads older messages page by page until the start of the room', async () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({id: '!a:x', name: 'Alpha', members: {[bob]: 'Bob'}, events: twelve});
@@ -715,6 +966,8 @@ describe('history', () => {
       'Message 12',
     ]);
     expect(state.timeline).toMatchObject({hasMore: true, loadingMore: false});
+    // A full normal page does not trigger automatic backfill.
+    expect(historyRequests(homeserver)).toHaveLength(0);
 
     const loading = client.loadOlder();
     expect(client.state.getSnapshot().timeline).toMatchObject({hasMore: true, loadingMore: true});
@@ -797,7 +1050,13 @@ describe('history', () => {
     const client = start();
     await ready(client);
     client.selectRoom('!a:x');
-    await client.loadOlder();
+    // Opening now fills the incomplete page itself; wait for that round.
+    await until(
+      client,
+      (state) =>
+        state.timeline?.autoLoading === false &&
+        state.timeline.messages.some((message) => message.text === 'plain *text*'),
+    );
     const messages = client.state.getSnapshot().timeline.messages.slice(-5);
     expect(messages.map(({kind, text, subjectName}) => ({kind, text, subjectName}))).toEqual([
       {kind: 'text', text: 'plain *text*', subjectName: undefined},

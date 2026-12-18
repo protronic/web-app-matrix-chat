@@ -113,6 +113,7 @@ function startChat(current: ChatSession) {
     deviceId: current.deviceId,
     accessToken: tokenSource.accessToken,
     fetch: deps.fetch,
+    emptyRoomName: $gettext('Unnamed room'),
     onSignedOut() {
       if (chatClient.value !== client) return;
       session.value = null;

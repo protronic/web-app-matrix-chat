@@ -20,6 +20,7 @@ export {
   Preset,
   RoomEvent,
   RoomMemberEvent,
+  RoomNameType,
   RoomStateEvent,
   SyncState,
 } from 'matrix-js-sdk/lib/matrix.js';
