@@ -1,0 +1,309 @@
+import {describe, expect, it} from 'vitest';
+import {
+  creationPlan,
+  isEmptyPlan,
+  moderatorLevel,
+  planReconcile,
+  type ReconcilePlan,
+  type RoomActual,
+  type RoomDesired,
+} from '../../src/space/reconcile';
+
+const own = '@alice:matrix.test';
+const bob = '@bob:matrix.test';
+const carol = '@carol:matrix.test';
+const dave = '@dave:matrix.test';
+const erin = '@erin:matrix.test';
+const frank = '@frank:matrix.test';
+
+function actual(overrides: Partial<RoomActual> = {}): RoomActual {
+  return {
+    name: 'Project',
+    ownUserId: own,
+    ownPowerLevel: moderatorLevel,
+    members: [{userId: own, membership: 'join', powerLevel: moderatorLevel}],
+    required: {invite: 50, kick: 50, name: 50, powerLevels: 50},
+    ...overrides,
+  };
+}
+
+function desired(overrides: Partial<RoomDesired> = {}): RoomDesired {
+  return {
+    name: 'Project',
+    members: [{userId: own, manager: true}],
+    ...overrides,
+  };
+}
+
+const noChanges: ReconcilePlan = {invite: [], remove: [], powerLevels: {}, name: null};
+
+describe('planReconcile', () => {
+  it('returns an empty plan when name, members and levels already match', () => {
+    const room = actual({
+      members: [
+        {userId: own, membership: 'join', powerLevel: 50},
+        {userId: bob, membership: 'join', powerLevel: 50},
+        {userId: carol, membership: 'invite', powerLevel: 0},
+      ],
+    });
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        {userId: bob, manager: true},
+        {userId: carol, manager: false},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual(noChanges);
+  });
+
+  it('invites only missing users, once and in sorted order', () => {
+    const room = actual({
+      members: [
+        {userId: own, membership: 'join', powerLevel: 50},
+        {userId: bob, membership: 'invite', powerLevel: 0},
+      ],
+    });
+    const wanted = desired({
+      members: [
+        {userId: carol, manager: false},
+        {userId: own, manager: false},
+        {userId: bob, manager: false},
+        {userId: carol, manager: false},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual({...noChanges, invite: [carol]});
+  });
+
+  it('does not invite without the required invite level', () => {
+    const room = actual({required: {invite: 51, kick: 50, name: 50, powerLevels: 50}});
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        {userId: bob, manager: false},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual(noChanges);
+  });
+
+  it('lets a non-moderator only invite, even when other levels are sufficient', () => {
+    const room = actual({
+      name: 'Old name',
+      ownPowerLevel: 40,
+      members: [
+        {userId: own, membership: 'join', powerLevel: 40},
+        {userId: dave, membership: 'join', powerLevel: 0},
+      ],
+      required: {invite: 40, kick: 0, name: 0, powerLevels: 0},
+    });
+    const wanted = desired({
+      name: 'New name',
+      members: [
+        {userId: own, manager: false},
+        {userId: bob, manager: true},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual({...noChanges, invite: [bob]});
+  });
+
+  it('removes only non-desired users below the own level, never the own user', () => {
+    const room = actual({
+      ownPowerLevel: 60,
+      members: [
+        {userId: own, membership: 'join', powerLevel: 60},
+        {userId: '@z:matrix.test', membership: 'join', powerLevel: 0},
+        {userId: '@a:matrix.test', membership: 'invite', powerLevel: 0},
+        {userId: bob, membership: 'join', powerLevel: 60},
+        {userId: carol, membership: 'join', powerLevel: 61},
+        {userId: dave, membership: 'join', powerLevel: Infinity},
+      ],
+      required: {invite: 50, kick: 50, name: 50, powerLevels: 999},
+    });
+    expect(planReconcile(desired({members: []}), room)).toEqual({
+      ...noChanges,
+      remove: ['@a:matrix.test', '@z:matrix.test'],
+    });
+  });
+
+  it('does not remove without the required kick level', () => {
+    const room = actual({
+      members: [
+        {userId: own, membership: 'join', powerLevel: 50},
+        {userId: bob, membership: 'join', powerLevel: 0},
+      ],
+      required: {invite: 50, kick: 51, name: 50, powerLevels: 999},
+    });
+    expect(planReconcile(desired({members: []}), room)).toEqual(noChanges);
+  });
+
+  it('promotes desired managers, including users who are only invited', () => {
+    const room = actual({
+      members: [
+        {userId: own, membership: 'join', powerLevel: 50},
+        {userId: carol, membership: 'invite', powerLevel: 0},
+        {userId: dave, membership: 'join', powerLevel: 49},
+        {userId: erin, membership: 'join', powerLevel: 50},
+        {userId: frank, membership: 'join', powerLevel: Infinity},
+      ],
+    });
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        {userId: bob, manager: true},
+        {userId: carol, manager: true},
+        {userId: dave, manager: true},
+        {userId: erin, manager: true},
+        {userId: frank, manager: true},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      invite: [bob],
+      powerLevels: {[bob]: 50, [carol]: 50, [dave]: 50},
+    });
+  });
+
+  it('can set a missing manager level even when an invitation is not permitted', () => {
+    const room = actual({required: {invite: 51, kick: 50, name: 50, powerLevels: 50}});
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        {userId: bob, manager: true},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      powerLevels: {[bob]: 50},
+    });
+  });
+
+  it('does not change power levels without moderator and event permission', () => {
+    const wanted = desired({
+      members: [
+        {userId: own, manager: false},
+        {userId: bob, manager: true},
+      ],
+    });
+    const nonModerator = actual({
+      ownPowerLevel: 49,
+      required: {invite: 49, kick: 0, name: 0, powerLevels: 0},
+    });
+    expect(planReconcile(wanted, nonModerator)).toEqual({...noChanges, invite: [bob]});
+
+    const forbidden = actual({
+      required: {invite: 50, kick: 50, name: 50, powerLevels: 51},
+    });
+    expect(planReconcile(wanted, forbidden)).toEqual({...noChanges, invite: [bob]});
+  });
+
+  it('demotes non-managers only below the own level and never the own user', () => {
+    const room = actual({
+      ownPowerLevel: 60,
+      members: [
+        {userId: own, membership: 'join', powerLevel: 50},
+        {userId: bob, membership: 'join', powerLevel: 50},
+        {userId: carol, membership: 'join', powerLevel: 50},
+        {userId: dave, membership: 'join', powerLevel: 60},
+        {userId: erin, membership: 'join', powerLevel: Infinity},
+        {userId: frank, membership: 'join', powerLevel: 49},
+      ],
+      required: {invite: 50, kick: 999, name: 50, powerLevels: 50},
+    });
+    const wanted = desired({
+      members: [
+        {userId: own, manager: false},
+        {userId: bob, manager: true},
+        {userId: carol, manager: false},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      powerLevels: {[carol]: 0},
+    });
+  });
+
+  it('trims and updates a non-empty name only with moderator and name permission', () => {
+    const wanted = desired({name: '  New name  '});
+    expect(planReconcile(wanted, actual({name: 'Old name'}))).toEqual({
+      ...noChanges,
+      name: 'New name',
+    });
+    expect(planReconcile(desired({name: 'Project'}), actual())).toEqual(noChanges);
+    expect(planReconcile(desired({name: '   '}), actual())).toEqual(noChanges);
+    expect(
+      planReconcile(
+        wanted,
+        actual({required: {invite: 50, kick: 50, name: 51, powerLevels: 50}}),
+      ),
+    ).toEqual(noChanges);
+    expect(
+      planReconcile(
+        wanted,
+        actual({
+          ownPowerLevel: 49,
+          required: {invite: 49, kick: 0, name: 0, powerLevels: 0},
+        }),
+      ),
+    ).toEqual(noChanges);
+  });
+
+  it('handles an infinite own level without changing infinite target levels', () => {
+    const room = actual({
+      name: 'Old name',
+      ownPowerLevel: Infinity,
+      members: [
+        {userId: own, membership: 'join', powerLevel: Infinity},
+        {userId: bob, membership: 'join', powerLevel: 20},
+        {userId: carol, membership: 'join', powerLevel: Infinity},
+        {userId: dave, membership: 'join', powerLevel: 0},
+      ],
+      required: {invite: Infinity, kick: Infinity, name: Infinity, powerLevels: Infinity},
+    });
+    const wanted = desired({
+      name: ' New name ',
+      members: [
+        {userId: own, manager: false},
+        {userId: dave, manager: true},
+        {userId: erin, manager: true},
+      ],
+    });
+    expect(planReconcile(wanted, room)).toEqual({
+      invite: [erin],
+      remove: [bob],
+      powerLevels: {[dave]: 50, [erin]: 50},
+      name: 'New name',
+    });
+  });
+});
+
+describe('isEmptyPlan', () => {
+  it('checks every part of the plan', () => {
+    const empty: ReconcilePlan = {invite: [], remove: [], powerLevels: {}, name: null};
+    expect(isEmptyPlan(empty)).toBe(true);
+    expect(isEmptyPlan({...empty, invite: [bob]})).toBe(false);
+    expect(isEmptyPlan({...empty, remove: [bob]})).toBe(false);
+    expect(isEmptyPlan({...empty, powerLevels: {[bob]: 50}})).toBe(false);
+    expect(isEmptyPlan({...empty, name: 'Project'})).toBe(false);
+  });
+});
+
+describe('creationPlan', () => {
+  it('invites everybody except the creator and lists only other managers', () => {
+    const wanted = desired({
+      members: [
+        {userId: dave, manager: true},
+        {userId: own, manager: true},
+        {userId: carol, manager: false},
+        {userId: bob, manager: true},
+        {userId: bob, manager: false},
+      ],
+    });
+    expect(creationPlan(wanted, own)).toEqual({
+      invite: [bob, carol, dave].sort(),
+      moderators: [bob, dave],
+    });
+  });
+
+  it('returns empty arrays for an empty desired membership', () => {
+    expect(creationPlan(desired({members: []}), own)).toEqual({invite: [], moderators: []});
+  });
+});

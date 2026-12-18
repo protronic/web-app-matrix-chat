@@ -1,0 +1,226 @@
+<script setup lang="ts">
+import {computed} from 'vue';
+import {useGettext} from 'vue3-gettext';
+import type {Message} from '../matrix/types';
+import {formatDate, formatTime, isoTime} from '../ui/format';
+import {splitLinks} from '../ui/links';
+import {hintText, isRoomEvent, isShownInElement, isTextKind} from '../ui/messageText';
+
+const props = defineProps<{
+  message: Message;
+  /** The entry before is of somebody else: name and picture are shown. */
+  showSender: boolean;
+  /** Address of the room in Element Web, if Element Web is configured. */
+  elementRoomUrl?: string;
+}>();
+
+defineEmits<{
+  /** Send a message that failed again, or drop it. */
+  retry: [messageId: string];
+  discard: [messageId: string];
+}>();
+
+const {$gettext, current} = useGettext();
+
+const roomEvent = computed(() => isRoomEvent(props.message.kind));
+/** The text with its links; null for the kinds that show as a hint. */
+const parts = computed(() =>
+  isTextKind(props.message.kind) ? splitLinks(hintText(props.message, $gettext)) : null,
+);
+const hint = computed(() => hintText(props.message, $gettext));
+const time = computed(() => formatTime(props.message.timestamp, {locale: current}));
+const fullTime = computed(
+  () => `${formatDate(props.message.timestamp, {locale: current})}, ${time.value}`,
+);
+</script>
+
+<template>
+  <li
+    class="matrix-chat-message"
+    :class="{
+      'matrix-chat-message-own': message.own,
+      'matrix-chat-message-event': roomEvent,
+      'matrix-chat-message-first': showSender,
+    }"
+    data-testid="matrix-chat-message"
+    :data-message-id="message.id"
+    :data-kind="message.kind"
+    :data-status="message.status"
+  >
+    <p v-if="roomEvent" class="matrix-chat-message-event-line">
+      {{ hint }}
+      <time :datetime="isoTime(message.timestamp)" :title="fullTime">{{ time }}</time>
+    </p>
+    <template v-else>
+      <!-- Initials only: pictures of the homeserver are not loaded. -->
+      <oc-avatar
+        v-if="!message.own && showSender"
+        class="matrix-chat-message-avatar"
+        :user-name="message.senderName.replace(/^@/, '')"
+        :width="32"
+      />
+      <div class="matrix-chat-message-body">
+        <p v-if="showSender" class="matrix-chat-message-sender">
+          {{ message.own ? $gettext('You') : message.senderName }}
+        </p>
+        <!-- Text only, never HTML of the message. One line: white space counts here. -->
+        <p v-if="parts" class="matrix-chat-message-text" data-testid="matrix-chat-message-text"><template v-for="(part, index) in parts" :key="index"><a v-if="part.type === 'link'" :href="part.href" target="_blank" rel="noopener noreferrer">{{ part.text }}</a><template v-else>{{ part.text }}</template></template></p>
+        <p v-else class="matrix-chat-message-hint" data-testid="matrix-chat-message-hint">
+          <span>{{ hint }}</span>
+          <a
+            v-if="elementRoomUrl && isShownInElement(message.kind)"
+            :href="elementRoomUrl"
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            {{ $gettext('Open in Element') }}
+          </a>
+        </p>
+        <p class="matrix-chat-message-meta">
+          <time :datetime="isoTime(message.timestamp)" :title="fullTime">{{ time }}</time>
+          <span v-if="message.edited">{{ $gettext('edited') }}</span>
+          <span v-if="message.status === 'sending'" data-testid="matrix-chat-message-sending">
+            {{ $gettext('Sending …') }}
+          </span>
+          <template v-if="message.status === 'failed'">
+            <span class="matrix-chat-message-failed" role="alert">
+              {{ $gettext('Not sent') }}
+            </span>
+            <oc-button
+              class="matrix-chat-message-action"
+              appearance="raw"
+              size="small"
+              @click="$emit('retry', message.id)"
+            >
+              {{ $gettext('Send again') }}
+            </oc-button>
+            <oc-button
+              class="matrix-chat-message-action"
+              appearance="raw"
+              size="small"
+              @click="$emit('discard', message.id)"
+            >
+              {{ $gettext('Discard') }}
+            </oc-button>
+          </template>
+        </p>
+      </div>
+    </template>
+  </li>
+</template>
+
+<style scoped>
+.matrix-chat-message {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-start;
+  padding: 0.125rem 1rem 0.125rem 3.5rem;
+}
+
+.matrix-chat-message-first {
+  margin-top: 0.5rem;
+}
+
+.matrix-chat-message-first:not(.matrix-chat-message-own, .matrix-chat-message-event) {
+  padding-left: 1rem;
+}
+
+.matrix-chat-message-own {
+  justify-content: flex-end;
+  padding-left: 3.5rem;
+}
+
+.matrix-chat-message-avatar {
+  margin-top: 0.25rem;
+}
+
+.matrix-chat-message-body {
+  min-width: 0;
+  max-width: min(42rem, 85%);
+  padding: 0.375rem 0.75rem;
+  background-color: var(--oc-role-surface-container, #f6f8fa);
+  border-radius: 0.75rem;
+}
+
+.matrix-chat-message-own .matrix-chat-message-body {
+  color: var(--oc-role-on-secondary-container, inherit);
+  background-color: var(--oc-role-secondary-container, #cfe6f1);
+}
+
+.matrix-chat-message-body p {
+  margin: 0;
+}
+
+.matrix-chat-message-sender {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.matrix-chat-message-text {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.matrix-chat-message-text a,
+.matrix-chat-message-hint a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.matrix-chat-message-hint {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+.matrix-chat-message-hint span {
+  font-style: italic;
+}
+
+.matrix-chat-message-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.125rem 0.5rem;
+  align-items: center;
+  font-size: 0.75rem;
+  color: var(--oc-role-on-surface-variant, inherit);
+}
+
+.matrix-chat-message-own .matrix-chat-message-meta {
+  justify-content: flex-end;
+  color: inherit;
+}
+
+.matrix-chat-message-failed {
+  font-weight: 600;
+  color: var(--oc-role-error, #ba1a1a);
+}
+
+.matrix-chat-message-action {
+  text-decoration: underline;
+}
+
+.matrix-chat-message-event {
+  justify-content: center;
+  padding-left: 1rem;
+}
+
+.matrix-chat-message-event-line {
+  margin: 0.25rem 0;
+  font-size: 0.875rem;
+  color: var(--oc-role-on-surface-variant, inherit);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+.matrix-chat-message-event-line time {
+  margin-left: 0.25rem;
+  font-size: 0.75rem;
+}
+
+.matrix-chat-message a:focus-visible {
+  outline: 2px solid var(--oc-role-outline, currentColor);
+  outline-offset: 2px;
+}
+</style>

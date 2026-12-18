@@ -1,4 +1,9 @@
 node_modules/
 dist/
-test/harness/screenshots/
+.__mf__temp/
+# The containerised build in opencloud-compose mounts this repository; pnpm then
+# keeps its store at the root of the mount.
+.pnpm-store/
+# Output of the browser test (Playwright).
+tests/harness/results/
 *.log
