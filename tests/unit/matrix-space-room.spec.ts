@@ -32,6 +32,7 @@ function setup() {
     start(): ChatClient {
       const client = startChatClient({
         homeserverUrl,
+        openCloudUrl: 'https://cloud.example.org',
         userId: alice,
         deviceId: 'DEVICE',
         accessToken: async () => 'first-access',

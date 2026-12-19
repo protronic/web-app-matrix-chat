@@ -10,17 +10,29 @@ Plan und Entscheidungen stehen in protronic/opencloud-compose: `matrix/PLAN.md` 
 Extension um (dort „Step 1“ bis „Step 4“). Der Abgleich der Raum-Mitglieder mit den Spaces
 geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigenen Dienst gibt es nicht.
 
+Stand: „Step 3“ (Dateien im Chat, Issue #13) ist in der App umgesetzt (Verweise, Karten, „Im Chat
+teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. „Step 4“
+(Benachrichtigungen) ist offen.
+
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
   `services/web/Makefile` in opencloud-eu/opencloud, Tag `v9.3.0`). Bei einer neuen Zielversion
   dort nachschlagen, nicht raten.
 - Homeserver: Tuwunel 2.1.1 mit eingebautem OIDC-Server (neue Matrix-Anmeldung, MSC2965).
   Die Adresse des Homeservers kommt aus der Konfiguration der App, nie fest im Code.
-- Kein iframe und keine stille Anmeldung im iframe: Die Abschlussseite der Anmeldung
-  (`/_tuwunel/oidc/_complete`) darf nicht in einem Frame angezeigt werden. Angemeldet wird über
-  ein Popup.
+- Kein iframe und keine stille Anmeldung im iframe **für die Anmeldung am Homeserver**: Die
+  Abschlussseite der Anmeldung (`/_tuwunel/oidc/_complete`) darf nicht in einem Frame angezeigt
+  werden. Angemeldet wird über ein Popup. Diese Regel betrifft nicht die Dateiauswahl von OpenCloud.
+- Dateiauswahl: `FilePickerModal` bettet die Dateien-App von OpenCloud selbst in einem iframe
+  desselben Ursprungs ein (`?embed=true&embed-target=file`, Wahl per `postMessage`). Das ist durch
+  `frame-src 'self'` erlaubt; die iframe-Regel oben gilt nur für die Anmeldung am Homeserver.
 - Räume sind nicht verschlüsselt, der Server lehnt Verschlüsselung ab. Kein Krypto-Code und
   kein WASM dafür in der App.
+- Dateien werden ausschließlich als Verweise geteilt, nie hochgeladen: kein Aufruf der
+  Medien-Endpunkte zum Senden und kein Laden des Dateiinhalts. Rechte und Freigaben bleiben in
+  OpenCloud, die App ändert keine Freigaben.
+- Dateikarten öffnen nur Adressen des eigenen OpenCloud, neu aufgebaut aus seiner Basisadresse und
+  der geprüften Id. Inhalte aus Nachrichten sind nicht vertrauenswürdig.
 - Element Web bleibt der vollständige Client in einem eigenen Tab. Die Extension baut Element
   nicht nach; für Threads, Anrufe und Einstellungen verweist sie dorthin.
 - Alles wird mit der App ausgeliefert, nichts von fremden Servern (CSP). In der CSP von OpenCloud
@@ -45,23 +57,43 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
 
 ## Aufbau
 - `src/index.ts`: App-Definition (Menüeintrag, Route `/:roomId?`, der gewählte Raum steht in der
-  Adresse), `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die Ansicht mit Sitzung und
-  Zuständen. Texte englisch im Code (`$gettext`), deutsch in `l10n/translations.json`; ein
-  Unit-Test prüft, dass keine Übersetzung fehlt.
-- `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht, Eingabefeld,
-  Zustandshinweis und `NewConversation.vue` (Namenssuche für eine neue Direktnachricht). Sie
-  verwenden die global registrierten Komponenten des Design-Systems (`oc-button`, `oc-list`,
-  `oc-textarea`, `oc-text-input`, `oc-spinner`, `oc-icon`, `oc-avatar`, …) und `router-link`;
-  nichts davon wird importiert (weder Design-System noch vue-router gehören ins Bundle, vue-router
-  teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`. Nachrichten nur über
-  Text-Interpolation, kein `v-html`.
+  Adresse) und `pickFile(options?: {spaceId?: string})` für die Dateiauswahl. Diese Funktion öffnet
+  `FilePickerModal` aus `@opencloud-eu/web-pkg` per `dispatchModal` und löst mit der gewählten
+  Ressource oder mit `null` bei Abbruch/Schließen auf. Nur `src/index.ts` importiert
+  `FilePickerModal`; `pickFile` wird als Prop an `ChatView.vue` und `SpaceChatPanel.vue` gereicht.
+  Dort wandelt `pickAttachment` die Ressource in eine geprüfte Referenz um; die gebundene Funktion
+  geht über `RoomConversation.vue` an `MessageComposer.vue`, ohne Prop gibt es keinen Knopf.
+  `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die
+  Ansicht mit Sitzung und Zuständen; ihre Auswahl startet im persönlichen Space. Texte englisch im
+  Code (`$gettext`), deutsch in `l10n/translations.json`; ein Unit-Test prüft, dass keine
+  Übersetzung fehlt.
+- `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht,
+  `MessageComposer.vue` (Eingabefeld), Zustandshinweis, `NewConversation.vue` (Namenssuche für
+  eine neue Direktnachricht) und `FileCard.vue` (Dateikarte im Verlauf mit permanentem Link und
+  OpenCloud-Nachschlag). Sie verwenden die global registrierten Komponenten des Design-Systems
+  (`oc-button`, `oc-list`, `oc-textarea`, `oc-text-input`, `oc-spinner`, `oc-icon`, `oc-avatar`, …)
+  und `router-link`; nichts davon wird importiert (weder Design-System noch vue-router gehören ins
+  Bundle, vue-router teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`.
+  Nachrichten nur über Text-Interpolation, kein `v-html`.
+- `src/components/MessageComposer.vue`: Knopf „Datei aus OpenCloud anhängen“ und Liste der
+  ausgewählten Dateien über dem Feld (Name, Entfernen). Die Auswahl ist mehrfach nutzbar, dieselbe
+  Datei kommt nicht doppelt in die Liste, und gesendet wird auch ohne Text.
 - `src/components/SpaceChatPanel.vue`: der Tab „Chat“ der Seitenleiste (Erweiterung `sidebarPanel`
   an `global.files.sidebar` in `src/index.ts`). `src/ui/spacePanel.ts` entscheidet, für welche
   Auswahl er erscheint; `src/composables/useChatSession.ts` teilt Sitzung und Anmeldung zwischen
-  Ansicht und Tab.
+  Ansicht und Tab. `pickFile` kommt als Prop an, die Auswahl startet im aktuellen Space.
+  Im schmalen Tab steht das Eingabefeld in voller Breite über einer eigenen Zeile mit den Knöpfen
+  für Anhang und Senden. `src/composables/usePanelHeight.ts` misst die sichtbare Höhe des nächsten
+  scrollenden Vorfahren und setzt sie nur am eigenen Panel; `src/ui/panelHeight.ts` berechnet
+  Padding und Offset ohne Vue. Ohne scrollenden Vorfahren bleibt `height: 100%` der Fallback.
+  Kopf und Schreibfeld bleiben stehen, nur der Verlauf scrollt.
+- `src/components/ShareToChat.vue`: Inhalt des Dialogs „Im Chat teilen“, vom Host per
+  `dispatchModal` geöffnet und lazy geladen. Die Erweiterung `action` in `src/index.ts` registriert
+  ihn an `global.files.context-actions` und `global.files.batch-actions`.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
   `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
-  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter).
+  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter), `panelHeight.ts` (verfügbare Höhe
+  des Space-Tabs aus Container, Padding und Offset).
   `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
 - `src/space/`: Logik des Space-Raums ohne Vue: `alias.ts` (Alias aus der Space-Id), `members.ts`
   (Mitglieder des Space aus den Berechtigungen, Gruppen aufgelöst), `graphDirectory.ts`
@@ -70,36 +102,67 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
 - `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
   `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
   Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
-- `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`) und
-  hält den Zustand aktuell. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums,
-  eine Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
-  der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts` ist
-  der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab, `media.ts`
-  lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und findet
-  vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Nur `sdk.ts` importiert
-  das SDK und wird per `import()` geladen;
-  außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token: `authFetch.ts`
-  setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt im Build die
-  Verschlüsselung des SDK (`vite.config.ts`).
+- `src/files/`: Reine Logik der Dateireferenzen ohne Vue und ohne SDK: `reference.ts` (Feld
+  `io.github.protronic.opencloud.file`, Body, Lesen mit Validierung), `permalink.ts`
+  (permanenten Link `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource),
+  `resourceId.ts` (gemeinsame Id-/Namensprüfung), `cards.ts` (Text und Dateikarten einer
+  Nachricht), `lookup.ts` (Ressourcen über Graph nachschlagen, mit Zwischenspeicher), `share.ts`
+  (Sichtbarkeit der Aktion, Vorauswahl, Sendeablauf mit Teilerfolg) und `attach.ts` (Typen
+  `PickFile` und `PickAttachment`, Liste der Anhänge und Sendeablauf, mit Unit-Tests). Beim
+  Anhängen wird je Datei eine Nachricht über `sendFileReference` in Listenreihenfolge gesendet, der
+  Text steht an der ersten. Ein Fehlschlag bricht die Liste nicht ab; die fehlgeschlagene Nachricht
+  bleibt im Verlauf („Nicht gesendet“, „Erneut senden“, „Verwerfen“). Geöffnete Adressen werden
+  stets aus der eigenen Basisadresse und der geprüften Id neu aufgebaut, niemals aus einer
+  Nachricht übernommen.
+- `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
+  hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
+  Referenz. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums, eine
+  Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
+  der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts`
+  ist der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab,
+  `media.ts` lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und
+  findet vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Ältere
+  Nachrichten lädt `client.ts` mit `paginateEventTimeline`, nicht mit `scrollback`: Nur so
+  gelangen die Mitglieds-Ereignisse aus `/messages` in den Zustand, aus dem die Absendernamen
+  der älteren Nachrichten stammen. Nur `sdk.ts` importiert das SDK und wird per `import()`
+  geladen; außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token:
+  `authFetch.ts` setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt
+  im Build die Verschlüsselung des SDK (`vite.config.ts`).
 - `public/`: statische Dateien, landen unverändert in `dist/web`. `signin-callback.html` ist die
   Redirect-URI der Anmeldung (`https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html`);
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
 - `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel, `/sync` und die
   Endpunkte des Chats) für Unit-Tests (als `fetch`) und Harness (Fixture `homeserver`); Räume,
   Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`. Für Space-Räume kennt er
-  Aliase, Raumversion 12, Stufenprüfung sowie `roomState`/`members`.
-  `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die Harness-
-  Fixture `directory` nach.
+  Aliase, Raumversion 12, Stufenprüfung sowie `roomState`/`members`. Mit `lazy_load_members`
+  verhält er sich wie Tuwunel 2.1.1: `/sync` liefert im Zustand nur die Mitglieder, die im
+  Ausschnitt vorkommen, `/messages` die Mitglieds-Ereignisse der Absender im Feld `state`
+  (Option `elementHacks` wie das in offiziellen Images aktive Feature `element_hacks`).
+  `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die
+  Harness-Fixture `directory` nach.
 - `tests/mocks/spaceDirectory.ts`: nachgebildete Graph-Schnittstelle für Berechtigungen, Gruppen
   und Benutzer für Unit-Tests und Harness.
+- `tests/mocks/driveItems.ts`: nachgebildete Graph-Ressourcen für Dateikarten in Unit-Tests und
+  Harness.
 - `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
   Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
-  `elementWebUrl`, `user`, `searchMinLength`), und die Browser-Tests (`*.spec.ts`, gemeinsame Regeln
-  in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in der Konsole). Die Fixture
-  `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung. Die Seite kann auch den Tab
-  zeigen; Optionen für den Tab siehe `runtime.ts`.
+  `elementWebUrl`, `user`, `searchMinLength`, `pickFile=<JSON-Array>`), und die Browser-Tests
+  (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in
+  der Konsole). Die Fixture `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung, `files`
+  die DriveItem-Aufrufe der Dateikarten; `runtime.ts` stellt deren zwischengespeicherten Lookup für
+  Ansicht und Tab bereit. Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat
+  teilen“ zeigen; Optionen für den Tab und den Dialog siehe `runtime.ts`. Für den Tab bildet
+  `index.html` den Body der Sidebar aus OpenCloud Web 9.0.0 mit fester Höhe, `overflow: auto`,
+  Padding, `.sidebar-panel__body-content` und dem Flex-Wrapper ohne feste Höhe nach.
+  `tests/harness/space-layout.spec.ts` prüft daran langen Verlauf, Scrollen und Größenänderungen.
+  Der Dialog wird in `tests/harness/share.spec.ts` geprüft, Dateikarten in weiteren Browser-Tests in
+  `tests/harness/` und das Anhängen in `tests/harness/attach.spec.ts`. Die Query-Option
+  `pickFile=<JSON-Array>` bildet die Dateiauswahl nach: Objekte liefern nacheinander Ressourcen,
+  `null` bricht ab und `"error"`
+  lässt die Auswahl fehlschlagen; die Aufrufe stehen in `window.__harnessPickFileCalls`. Ohne die
+  Option gibt es keinen Knopf.
 
 ## Einsatz
 Gebaut und ausgerollt wird in protronic/opencloud-compose (`web-app-submodules/build-web-extensions.sh`,

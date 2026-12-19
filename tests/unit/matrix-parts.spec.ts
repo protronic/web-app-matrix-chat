@@ -1,5 +1,10 @@
 import {describe, expect, it, vi} from 'vitest';
 import {AuthError} from '../../src/auth/errors';
+import {
+  FILE_REFERENCE_FIELD,
+  fileReferenceContent,
+  type FileReference,
+} from '../../src/files/reference';
 import {createAuthorizedFetch} from '../../src/matrix/authFetch';
 import {createMediaLoader, mediaUrl} from '../../src/matrix/media';
 import {describeEvent, type RawEvent} from '../../src/matrix/messages';
@@ -8,6 +13,11 @@ import {createStore} from '../../src/matrix/store';
 import {createMockHomeserver} from '../mocks/homeserver';
 
 const homeserverUrl = 'https://matrix.example.org';
+const reference: FileReference = {
+  id: 'storage$ABC-123!file',
+  name: 'report.pdf',
+  kind: 'file',
+};
 const bob = '@bob:matrix.example.org';
 const carol = '@carol:matrix.example.org';
 
@@ -61,6 +71,41 @@ describe('describeEvent', () => {
     expect(message({msgtype: 'm.text', ...content})).toEqual({kind: 'text', text: 'plain'});
     expect(message({msgtype: 'm.notice', ...content})).toEqual({kind: 'text', text: 'plain'});
     expect(message({msgtype: 'm.emote', ...content})).toEqual({kind: 'emote', text: 'plain'});
+  });
+
+  it('reads a valid file reference from text and notice messages', () => {
+    const content = fileReferenceContent(reference, 'https://cloud.example.org', 'Please review');
+    for (const msgtype of ['m.text', 'm.notice']) {
+      expect(message({...content, msgtype})).toEqual({
+        kind: 'text',
+        text: content.body,
+        file: reference,
+      });
+    }
+  });
+
+  it('keeps the unchanged text when the file reference is invalid', () => {
+    const content = fileReferenceContent(reference, 'https://cloud.example.org');
+    const invalid = {
+      ...content,
+      [FILE_REFERENCE_FIELD]: {...reference, kind: 'link'},
+    };
+    expect(message(invalid)).toEqual({kind: 'text', text: content.body});
+  });
+
+  it('does not read a file reference from an emote', () => {
+    const content = fileReferenceContent(reference, 'https://cloud.example.org');
+    expect(message({...content, msgtype: 'm.emote'})).toEqual({
+      kind: 'emote',
+      text: content.body,
+    });
+  });
+
+  it('uses only the current content, without a file after an edit removes it', () => {
+    expect(message({msgtype: 'm.text', body: 'Edited without reference'})).toEqual({
+      kind: 'text',
+      text: 'Edited without reference',
+    });
   });
 
   it('describes other messages by their kind only', () => {

@@ -12,6 +12,8 @@ const props = defineProps<{
   invites: Invite[];
   /** Id of the room that is open, from the route. */
   selectedRoomId?: string;
+  /** Base address of OpenCloud Web, used to recognise file references in previews. */
+  openCloudUrl?: string;
   inviteStatus: Record<string, InviteStatus | undefined>;
   /** The current time, for "yesterday" and the date of older messages. */
   now: number;
@@ -106,7 +108,7 @@ function inviteText(invite: Invite): string {
             <span class="matrix-chat-room-main">
               <span class="matrix-chat-room-name">{{ room.name }}</span>
               <span v-if="room.lastMessage" class="matrix-chat-room-preview">
-                {{ previewText(room.lastMessage, $gettext) }}
+                {{ previewText(room.lastMessage, $gettext, openCloudUrl) }}
               </span>
             </span>
             <span class="matrix-chat-room-meta">

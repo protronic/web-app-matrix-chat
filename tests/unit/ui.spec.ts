@@ -1,5 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {effectScope, nextTick, shallowRef} from 'vue';
+import {permanentLink} from '../../src/files/permalink';
 import {useStore} from '../../src/composables/useStore';
 import {createStore, type Store} from '../../src/matrix/store';
 import type {Message, MessageKind} from '../../src/matrix/types';
@@ -293,6 +294,59 @@ describe('texts of messages', () => {
   it('gives the text of text messages and of "/me"', () => {
     expect(hintText(message('text', {text: 'Hello\nyou'}), gettext)).toBe('Hello\nyou');
     expect(hintText(message('emote', {text: 'waves'}), gettext)).toBe('* Bob waves');
+  });
+
+  it('labels file and folder references in hints and previews', () => {
+    const base = 'https://cloud.example.org';
+    const file = {id: 'storage$space!report', name: 'Report.pdf', kind: 'file'} as const;
+    const folder = {id: 'storage$space', name: 'Documents', kind: 'folder'} as const;
+    const fileBody = `${file.name}\n${permanentLink(base, file.id)}`;
+    const folderBody = `${folder.name}\n${permanentLink(base, folder.id)}`;
+
+    expect(hintText(message('text', {text: fileBody, file}), gettext, base)).toBe(
+      'File: Report.pdf',
+    );
+    expect(previewText(message('text', {text: fileBody, file}), gettext, base)).toBe(
+      'Bob: File: Report.pdf',
+    );
+    expect(hintText(message('text', {text: folderBody, file: folder}), gettext, base)).toBe(
+      'Folder: Documents',
+    );
+    expect(previewText(message('text', {text: folderBody, file: folder}), gettext, base)).toBe(
+      'Bob: Folder: Documents',
+    );
+  });
+
+  it('puts only recovered user text before a file label in the preview', () => {
+    const base = 'https://cloud.example.org';
+    const file = {id: 'storage$space!report', name: 'Report.pdf', kind: 'file'} as const;
+    const suffix = `${file.name}\n${permanentLink(base, file.id)}`;
+    const text = `Please review\n${suffix}`;
+    expect(hintText(message('text', {text, file}), gettext, base)).toBe(
+      'Please review – File: Report.pdf',
+    );
+    expect(previewText(message('text', {text, file}), gettext, base)).toBe(
+      'Bob: Please review – File: Report.pdf',
+    );
+    expect(previewText(message('text', {text, file, own: true}), gettext, base)).toBe(
+      'You: Please review – File: Report.pdf',
+    );
+  });
+
+  it('shows only the file label without a base or for a mismatched body', () => {
+    const base = 'https://cloud.example.org';
+    const file = {id: 'storage$space!report', name: 'Report.pdf', kind: 'file'} as const;
+    const foreign = `${file.name}\nhttps://evil.example.org/f/storage$space!other`;
+    expect(hintText(message('text', {text: foreign, file}), gettext)).toBe('File: Report.pdf');
+    expect(hintText(message('text', {text: foreign, file}), gettext, base)).toBe(
+      'File: Report.pdf',
+    );
+    expect(previewText(message('text', {text: foreign, file}), gettext, base)).toBe(
+      'Bob: File: Report.pdf',
+    );
+    expect(previewText(message('text', {text: foreign, file}), gettext, base)).not.toContain(
+      'evil.example.org',
+    );
   });
 
   it('never turns names or texts into anything but text', () => {

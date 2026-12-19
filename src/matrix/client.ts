@@ -7,6 +7,7 @@ import type {
 } from 'matrix-js-sdk/lib/matrix.js';
 import type {RoomPowerLevelsEventContent} from 'matrix-js-sdk/lib/@types/state_events.js';
 import type {FetchLike} from '../auth/oidc';
+import {fileReferenceContent, type FileReference} from '../files/reference';
 import {type AccessTokenSource, createAuthorizedFetch} from './authFetch';
 import {findDirectRoom, localpart} from './direct';
 import {describeEvent} from './messages';
@@ -29,6 +30,8 @@ export type MatrixSdk = typeof import('./sdk');
 
 export type ChatClientOptions = {
   homeserverUrl: string;
+  /** Base address of OpenCloud Web, used to build permanent file links. */
+  openCloudUrl: string;
   /** Matrix user id and device id of the session. */
   userId: string;
   deviceId: string;
@@ -80,6 +83,13 @@ export type ChatClient = {
   loadOlder(): Promise<void>;
   /** Sends a text message to the selected room; it shows at once as `sending`. */
   sendText(text: string): void;
+  /**
+   * Sends a file reference to any joined room and resolves once the homeserver
+   * has accepted it. The local echo supports `retry` and `discard` when its room
+   * is selected. The promise settles with the first attempt only: a later
+   * successful retry does not turn an earlier rejection into a resolution.
+   */
+  sendFileReference(roomId: string, reference: FileReference, text?: string): Promise<void>;
   /** Sends a `failed` message of the selected room again. */
   retry(messageId: string): void;
   /** Removes a `failed` message of the selected room. */
@@ -442,6 +452,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       status,
     };
     if (description.text !== undefined) message.text = description.text;
+    if (description.file !== undefined) message.file = description.file;
     if (description.subjectId !== undefined) {
       message.subjectName = event.target?.name || memberName(room, description.subjectId);
     }
@@ -606,7 +617,13 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     refresh();
     let added = false;
     try {
-      await running.scrollback(room, pageSize);
+      // This applies /messages state to the backwards RoomState before setting
+      // event metadata. scrollback() uses currentState instead and leaves
+      // lazy-loaded senders as address-only sentinels in oldState.
+      await running.paginateEventTimeline(room.getLiveTimeline(), {
+        backwards: true,
+        limit: pageSize,
+      });
       added = liveEvents(room).some((event) => {
         const id = event.getId();
         return typeof id === 'string' ? !beforeIds.has(id) : !beforeEvents.has(event);
@@ -1068,6 +1085,30 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     return liveEvents(room).find((event) => event.getId() === messageId);
   }
 
+  async function sendFileReference(
+    roomId: string,
+    reference: FileReference,
+    text?: string,
+  ): Promise<void> {
+    const running = runningClient();
+    const currentSdk = sdk;
+    if (!currentSdk) throw new Error('The Matrix client is not ready');
+    try {
+      if (running.getRoom(roomId)?.getMyMembership() !== 'join') {
+        throw new Error('The room is not joined');
+      }
+      const content = fileReferenceContent(reference, options.openCloudUrl, text);
+      const sending = currentSdk.sendRoomMessage(running, roomId, content);
+      queueRefresh();
+      await sending;
+      ensureCurrent(running);
+    } catch (error) {
+      throw safeMatrixError(error, 'The file reference could not be sent');
+    } finally {
+      queueRefresh();
+    }
+  }
+
   async function start(): Promise<void> {
     try {
       sdk = await (options.loadSdk ?? loadSdk)();
@@ -1203,6 +1244,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       client.sendTextMessage(room.roomId, text).catch(queueRefresh);
       queueRefresh();
     },
+
+    sendFileReference,
 
     retry(messageId) {
       const room = selectedRoom();

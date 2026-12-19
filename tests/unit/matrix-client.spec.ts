@@ -6,6 +6,11 @@ import {
   readSession,
   writeSession,
 } from '../../src/auth/session';
+import {
+  FILE_REFERENCE_FIELD,
+  fileReferenceContent,
+  type FileReference,
+} from '../../src/files/reference';
 import {type ChatClient, type ChatClientOptions, startChatClient} from '../../src/matrix/client';
 import type {ChatState} from '../../src/matrix/types';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
@@ -17,6 +22,12 @@ import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
  */
 
 const homeserverUrl = 'https://matrix.example.org';
+const openCloudUrl = 'https://cloud.example.org';
+const reference: FileReference = {
+  id: 'storage$ABC-123!file',
+  name: 'report.pdf',
+  kind: 'file',
+};
 const alice = '@alice:matrix.example.org';
 const bob = '@bob:matrix.example.org';
 const carol = '@carol:matrix.example.org';
@@ -75,6 +86,7 @@ function setup(sessionExtras: Partial<ChatSession> = {refreshToken: 'first-refre
     start(overrides = {}) {
       const client = startChatClient({
         homeserverUrl,
+        openCloudUrl,
         userId: alice,
         deviceId: 'DEVICE',
         accessToken: createTokenSource({storage, fetch: homeserver.fetch}).accessToken,
@@ -121,6 +133,15 @@ const sent = (text: string) => (state: ChatState) => {
   const latest = state.timeline?.messages.at(-1);
   return latest?.text === text && latest.status === 'sent';
 };
+/** Resolves with null on success and with the rejection reason on failure. */
+async function outcome(promise: Promise<void>): Promise<unknown> {
+  try {
+    await promise;
+    return null;
+  } catch (error) {
+    return error;
+  }
+}
 const sendRequests = (homeserver: MockHomeserver) =>
   homeserver.requests.filter((request) => request.method === 'PUT' && /\/send\//.test(request.url));
 const createRoomRequests = (homeserver: MockHomeserver) =>
@@ -333,6 +354,7 @@ describe('rooms', () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!unnamed:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
     });
     const client = start({emptyRoomName: 'Translated empty room'});
@@ -383,6 +405,7 @@ describe('rooms', () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!unnamed:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite', displayName: 'Bob'}},
     });
     homeserver.failNextMatching(/\/members$/, 500, {
@@ -591,6 +614,7 @@ describe('direct messages', () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({
       id: '!dm:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite', displayName: 'Bob', isDirect: true}},
     });
     homeserver.setDirect(bob, ['!dm:x']);
@@ -664,10 +688,12 @@ describe('direct messages', () => {
     homeserver.addAccount(carol, 'Carol Example');
     homeserver.addRoom({
       id: '!dm-bob:x',
+      creator: alice,
       members: {[bob]: {membership: 'invite'}},
     });
     homeserver.addRoom({
       id: '!dm-carol:x',
+      creator: alice,
       members: {[carol]: {membership: 'invite', displayName: 'Member Carol'}},
     });
     homeserver.setDirect({[bob]: ['!dm-bob:x'], [carol]: ['!dm-carol:x']});
@@ -795,6 +821,63 @@ describe('invitations', () => {
     expect(state.timeline?.messages.at(-1)?.kind).toBe('member-joined');
     expect(historyRequests(homeserver)).toHaveLength(1);
     expect(new URL(historyRequests(homeserver)[0].url).searchParams.get('limit')).toBe('4');
+  });
+
+  it('shows every sender name as soon as history arrives after a lazy-loaded join', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addInvite({
+      id: '!inv:x',
+      name: 'Planning',
+      inviter: bob,
+      inviterName: 'Bob',
+      events: [
+        {
+          type: 'm.room.member',
+          sender: carol,
+          state_key: carol,
+          content: {membership: 'join', displayname: 'Carol'},
+        },
+        {sender: bob, body: 'From Bob'},
+        {sender: carol, body: 'From Carol'},
+      ],
+    });
+    const client = start();
+    await until(client, (state) => state.invites.length === 1);
+    client.selectRoom('!inv:x');
+
+    const appearances = new Map([
+      ['From Bob', [] as string[]],
+      ['From Carol', [] as string[]],
+    ]);
+    const unsubscribe = client.state.subscribe((state) => {
+      for (const message of state.timeline?.messages ?? []) {
+        const names = appearances.get(message.text ?? '');
+        if (names && names.at(-1) !== message.senderName) names.push(message.senderName);
+      }
+    });
+    try {
+      expect(await client.acceptInvite('!inv:x')).toBe(true);
+      const state = await until(client, (current) =>
+        [...appearances.keys()].every((text) => texts(current)?.includes(text)),
+      );
+      for (const [text, senderName] of [
+        ['From Bob', 'Bob'],
+        ['From Carol', 'Carol'],
+      ]) {
+        expect(state.timeline?.messages.find((message) => message.text === text)).toMatchObject({
+          senderName,
+        });
+      }
+      // No intermediate state may show the address before the display name.
+      expect([...appearances]).toEqual([
+        ['From Bob', ['Bob']],
+        ['From Carol', ['Carol']],
+      ]);
+      expect(historyRequests(homeserver)).toHaveLength(1);
+      expect(memberRequests(homeserver, '!inv:x')).toHaveLength(0);
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('declines an invitation: it disappears', async () => {
@@ -1298,6 +1381,223 @@ describe('sending', () => {
   });
 });
 
+describe('file references', () => {
+  it('maps a received reference and ignores an invalid field', async () => {
+    const {homeserver, start} = setup();
+    const valid = fileReferenceContent(reference, openCloudUrl, 'Please review');
+    const invalidBody = 'Invalid reference';
+    homeserver.addRoom({
+      id: '!a:x',
+      events: [
+        {sender: bob, content: valid},
+        {
+          sender: bob,
+          content: {
+            msgtype: 'm.text',
+            body: invalidBody,
+            [FILE_REFERENCE_FIELD]: {...reference, id: 'invalid'},
+          },
+        },
+      ],
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+
+    const state = await until(
+      client,
+      (current) =>
+        current.timeline?.messages.some((message) => message.text === valid.body) &&
+        current.timeline.messages.some((message) => message.text === invalidBody),
+    );
+    const validMessage = state.timeline?.messages.find((message) => message.text === valid.body);
+    expect(validMessage).toMatchObject({
+      kind: 'text',
+      text: valid.body,
+      file: reference,
+      status: 'sent',
+    });
+    const invalidMessage = state.timeline?.messages.find(
+      (message) => message.text === invalidBody,
+    );
+    expect(invalidMessage).toMatchObject({kind: 'text', text: invalidBody});
+    expect(invalidMessage?.file).toBeUndefined();
+  });
+
+  it('drops the reference when an edit replaces the content without the field', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha'});
+    const originalContent = fileReferenceContent(reference, openCloudUrl);
+    const original = homeserver.addEvent('!a:x', {sender: bob, content: originalContent});
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    expect(client.state.getSnapshot().timeline?.messages.at(-1)).toMatchObject({
+      text: originalContent.body,
+      file: reference,
+    });
+
+    homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: {
+        msgtype: 'm.text',
+        body: '* Edited without reference',
+        'm.new_content': {msgtype: 'm.text', body: 'Edited without reference'},
+        'm.relates_to': {rel_type: 'm.replace', event_id: original.event_id},
+      },
+    });
+    const state = await until(client, (current) => current.timeline?.messages.at(-1)?.edited);
+    const edited = state.timeline?.messages.at(-1);
+    expect(edited).toMatchObject({
+      id: original.event_id,
+      kind: 'text',
+      text: 'Edited without reference',
+      edited: true,
+    });
+    expect(edited?.file).toBeUndefined();
+    expect(state.rooms[0].lastMessage?.file).toBeUndefined();
+  });
+
+  it('shows a selected-room local echo and sends the complete content', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha'});
+    let release: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const client = start({
+      fetch: async (input, init) => {
+        if (init?.method === 'PUT' && /\/send\//.test(String(input))) await held;
+        return homeserver.fetch(input, init);
+      },
+    });
+    await ready(client);
+    client.selectRoom('!a:x');
+    const content = fileReferenceContent(reference, openCloudUrl, 'Please review');
+
+    const pending = client.sendFileReference('!a:x', reference, 'Please review');
+    try {
+      const echo = await until(
+        client,
+        (state) =>
+          state.timeline?.messages.at(-1)?.text === content.body &&
+          state.timeline.messages.at(-1)?.status === 'sending',
+      );
+      expect(echo.timeline?.messages.at(-1)).toMatchObject({
+        kind: 'text',
+        text: content.body,
+        file: reference,
+        own: true,
+        status: 'sending',
+      });
+      expect(
+        homeserver.rooms
+          .get('!a:x')
+          ?.events.some((event) => event.content.body === content.body),
+      ).toBe(false);
+    } finally {
+      release();
+    }
+
+    expect(await outcome(pending)).toBeNull();
+    const done = await until(client, sent(content.body));
+    expect(done.timeline?.messages.at(-1)).toMatchObject({file: reference, status: 'sent'});
+    const stored = homeserver.rooms.get('!a:x')?.events.at(-1);
+    expect(stored).toMatchObject({sender: alice, content});
+    expect(JSON.parse(sendRequests(homeserver)[0].body ?? '{}')).toEqual(content);
+  });
+
+  it('sends into a joined room that is not selected', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha'});
+    homeserver.addRoom({id: '!b:x', name: 'Beta'});
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    const content = fileReferenceContent(reference, openCloudUrl, 'For Beta');
+
+    expect(await outcome(client.sendFileReference('!b:x', reference, 'For Beta'))).toBeNull();
+    const state = await until(client, (current) => {
+      const room = current.rooms.find((candidate) => candidate.id === '!b:x');
+      return room?.lastMessage?.text === content.body && room.lastMessage.status === 'sent';
+    });
+    expect(homeserver.rooms.get('!b:x')?.events.at(-1)?.content).toEqual(content);
+    expect(state.rooms.find((room) => room.id === '!b:x')?.lastMessage).toMatchObject({
+      text: content.body,
+      file: reference,
+      status: 'sent',
+    });
+    expect(state.timeline?.roomId).toBe('!a:x');
+    expect(texts(state) ?? []).not.toContain(content.body);
+  });
+
+  it('rejects the first failure and keeps retry and discard working without leaking details', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha'});
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    const content = fileReferenceContent(reference, openCloudUrl, 'First try');
+
+    homeserver.failNextMatching(/\/send\//, 403, {
+      errcode: 'M_FORBIDDEN',
+      error: 'Not now; first-access',
+    });
+    const pending = client.sendFileReference('!a:x', reference, 'First try');
+    const failure = await outcome(pending);
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('The file reference could not be sent');
+    expect(String(failure)).not.toContain('first-access');
+    expect(JSON.stringify(failure)).not.toContain('first-access');
+    const failed = await until(
+      client,
+      (state) =>
+        state.timeline?.messages.at(-1)?.text === content.body &&
+        state.timeline.messages.at(-1)?.status === 'failed',
+    );
+    expect(failed.timeline?.messages.at(-1)).toMatchObject({file: reference, status: 'failed'});
+
+    client.retry(failed.timeline?.messages.at(-1)?.id ?? '');
+    const retried = await until(client, sent(content.body));
+    expect(retried.timeline?.messages.at(-1)).toMatchObject({file: reference, status: 'sent'});
+    expect(homeserver.rooms.get('!a:x')?.events.at(-1)?.content).toEqual(content);
+    // Retry settles a new SDK attempt, not the promise of the failed first one.
+    expect(await outcome(pending)).toBe(failure);
+
+    const discardedContent = fileReferenceContent(reference, openCloudUrl, 'Discard this');
+    homeserver.failNextMatching(/\/send\//, 403, {errcode: 'M_FORBIDDEN', error: 'Not now'});
+    const discarded = client.sendFileReference('!a:x', reference, 'Discard this');
+    expect(await outcome(discarded)).toBeInstanceOf(Error);
+    const failedAgain = await until(
+      client,
+      (state) =>
+        state.timeline?.messages.at(-1)?.text === discardedContent.body &&
+        state.timeline.messages.at(-1)?.status === 'failed',
+    );
+    client.discard(failedAgain.timeline?.messages.at(-1)?.id ?? '');
+    const gone = await until(client, sent(content.body));
+    expect(texts(gone) ?? []).not.toContain(discardedContent.body);
+    expect(sendRequests(homeserver)).toHaveLength(3);
+  });
+
+  it('rejects unknown and not-joined rooms and a stopped client without sending', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha'});
+    homeserver.addInvite({id: '!inv:x', inviter: bob});
+    const client = start();
+    await ready(client);
+    const before = sendRequests(homeserver).length;
+
+    const unknown = await outcome(client.sendFileReference('!missing:x', reference));
+    const invited = await outcome(client.sendFileReference('!inv:x', reference));
+    client.stop();
+    const stopped = await outcome(client.sendFileReference('!a:x', reference));
+    for (const failure of [unknown, invited, stopped]) {
+      expect(failure).toBeInstanceOf(Error);
+      expect(String(failure)).not.toContain('first-access');
+    }
+    expect(sendRequests(homeserver)).toHaveLength(before);
+  });
+});
+
 describe('read marker', () => {
   it('marks the selected room as read and resets its counter', async () => {
     const {homeserver, start} = setup();
@@ -1441,6 +1741,7 @@ describe('stopping', () => {
     const {homeserver, session} = setup();
     const client = startChatClient({
       homeserverUrl,
+      openCloudUrl,
       userId: session.userId,
       deviceId: session.deviceId,
       accessToken: async () => 'first-access',

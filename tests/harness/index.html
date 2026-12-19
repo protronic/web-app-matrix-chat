@@ -6,7 +6,7 @@
     <style>
       html,
       body,
-      #host {
+      #full-host {
         margin: 0;
         width: 100%;
         height: 100vh;
@@ -16,17 +16,87 @@
         color: var(--oc-role-on-background, #191c1d);
         background-color: var(--oc-role-background, #fff);
       }
-      #host.harness-space-panel-host {
-        width: 22rem;
+      #full-host[hidden] {
+        display: none;
+      }
+      /*
+       * Relevant body DOM of SideBarPanels.vue in OpenCloud Web 9.0.0, fixed to
+       * the harness host height. The two flex wrappers deliberately have no
+       * fixed height and no min-height: 0, as in the upstream sub-panel.
+       */
+      #harness-space-sidebar {
+        position: relative;
+        width: 352px;
         max-width: 100vw;
+        height: 100vh;
         margin: 0 auto;
+        overflow: hidden;
         border-right: 1px solid var(--oc-role-outline-variant);
         border-left: 1px solid var(--oc-role-outline-variant);
+      }
+      #harness-space-sidebar[hidden] {
+        display: none;
+      }
+      .sidebar-panels {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+      .sidebar-panel {
+        position: absolute;
+        top: 0;
+        width: 100%;
+        max-width: 100%;
+        height: 100%;
+        max-height: 100%;
+      }
+      .sidebar-panel__body {
+        position: relative;
+        display: flex;
+        flex-direction: column;
+        box-sizing: border-box;
+        height: 100%;
+        padding: 0 0.5rem var(--oc-floating-action-button-space, 0.5rem);
+        overflow-x: hidden;
+        overflow-y: auto;
+      }
+      .sidebar-panel__body-content,
+      #host.harness-space-panel-host {
+        display: flex;
+        flex: 1;
+        flex-direction: column;
+      }
+      #harness-share-closed {
+        position: fixed;
+        right: 1rem;
+        bottom: 1rem;
+        z-index: 10;
+        max-width: calc(100vw - 4rem);
+        padding: 0.5rem;
+        overflow-wrap: anywhere;
+        color: var(--oc-role-on-surface, inherit);
+        background-color: var(--oc-role-surface-container, transparent);
+        border: 1px solid var(--oc-role-outline-variant, currentColor);
+      }
+      #harness-share-closed[hidden] {
+        display: none;
       }
     </style>
   </head>
   <body>
-    <div id="host"></div>
+    <div id="full-host"></div>
+    <div id="harness-space-sidebar" hidden>
+      <div class="sidebar-panels">
+        <div class="sidebar-panel is-active-sub-panel">
+          <div class="sidebar-panel__body" data-testid="harness-sidebar-body">
+            <div class="sidebar-panel__body-content">
+              <div id="host" class="harness-space-panel-host"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <output id="harness-share-closed" data-testid="harness-share-closed" hidden></output>
     <script type="module" src="./main.ts"></script>
   </body>
 </html>

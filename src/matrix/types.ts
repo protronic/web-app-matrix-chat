@@ -1,3 +1,5 @@
+import type {FileReference} from '../files/reference';
+
 /**
  * The state of the chat as the interface sees it. Plain data only: no object
  * of matrix-js-sdk leaves `src/matrix/`.
@@ -71,6 +73,8 @@ export type Message = {
   kind: MessageKind;
   /** Plain text, for the kinds that say so. Never HTML. */
   text?: string;
+  /** Valid OpenCloud file or folder reference carried by this text message. */
+  file?: FileReference;
   /** Display name of the member a membership entry is about, if not the sender. */
   subjectName?: string;
   /** The text was edited after it was sent. */

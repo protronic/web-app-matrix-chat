@@ -13,12 +13,20 @@ import {
 import {useGettext} from 'vue3-gettext';
 import type {ChatSession} from '../auth/session';
 import ChatNotice from '../components/ChatNotice.vue';
+import type {FileCardContext} from '../components/FileCard.vue';
 import NewConversation from '../components/NewConversation.vue';
 import RoomConversation from '../components/RoomConversation.vue';
 import RoomList, {type InviteStatus} from '../components/RoomList.vue';
 import {useChatSession} from '../composables/useChatSession';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
+import {
+  pickAttachment,
+  sendAttachments,
+  type PickFile,
+} from '../files/attach';
+import type {ResourceLookup} from '../files/lookup';
+import type {FileReference} from '../files/reference';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import {elementHomeUrl, elementRoomUrl} from '../ui/element';
@@ -31,6 +39,12 @@ const props = defineProps<{
   userId?: string;
   /** Address of the return page of the sign-in (`signin-callback.html`). */
   redirectUri?: string;
+  /** Base address of OpenCloud Web, used for permanent file links. */
+  openCloudUrl: string;
+  /** Lookup of OpenCloud resources for file cards, if the host provides it. */
+  lookupResource?: ResourceLookup;
+  /** Opens the OpenCloud file picker in the personal space, if the host provides it. */
+  pickFile?: PickFile;
   /** Id of the room that is open, from the route; reloading and "back" keep it. */
   roomId?: string;
   /** User search of OpenCloud, offered only when the host provides it. */
@@ -40,6 +54,11 @@ const props = defineProps<{
 }>();
 
 const {$gettext} = useGettext();
+const fileCards = computed<FileCardContext | undefined>(() =>
+  props.lookupResource
+    ? {baseUrl: props.openCloudUrl, lookup: props.lookupResource}
+    : undefined,
+);
 const {
   problem,
   deps,
@@ -80,6 +99,7 @@ function startChat(current: ChatSession) {
   stopChat();
   const client = startChatClient({
     homeserverUrl: current.homeserverUrl,
+    openCloudUrl: props.openCloudUrl,
     userId: current.userId,
     deviceId: current.deviceId,
     accessToken: tokenSource.accessToken,
@@ -119,6 +139,24 @@ const selectedRoomElementUrl = computed(() =>
     ? elementRoomUrl(elementWebUrl.value, selectedRoomId.value)
     : undefined,
 );
+
+/** The full view starts the picker without a space id: the personal space. */
+async function composerPickFile(): Promise<FileReference | null> {
+  if (!props.pickFile) return null;
+  return pickAttachment(props.openCloudUrl, props.pickFile);
+}
+
+/** Captures the open room before the asynchronous batch starts. */
+function sendMessage(text: string, attachments: FileReference[]) {
+  const client = chatClient.value;
+  const roomId = timeline.value?.roomId;
+  if (!client || !roomId) return;
+  if (attachments.length === 0) {
+    client.sendText(text);
+    return;
+  }
+  void sendAttachments(client, roomId, text, attachments);
+}
 
 // The router of OpenCloud Web, as every component has it; the route keeps its name.
 const router = getCurrentInstance()?.proxy?.$router;
@@ -371,6 +409,7 @@ onBeforeUnmount(() => {
             :rooms="chat.rooms"
             :invites="chat.invites"
             :selected-room-id="selectedRoomId ?? undefined"
+            :open-cloud-url="openCloudUrl"
             :invite-status="inviteStatus"
             :now="now"
             @accept="answerInvite($event, true)"
@@ -394,9 +433,11 @@ onBeforeUnmount(() => {
             :timeline="timeline"
             :peer-without-account="timeline.peerWithoutAccount"
             :element-room-url="selectedRoomElementUrl"
+            :file-cards="fileCards"
+            :pick-file="pickFile ? composerPickFile : undefined"
             :now="now"
             @load-older="chatClient?.loadOlder()"
-            @send="chatClient?.sendText($event)"
+            @send="sendMessage"
             @retry="chatClient?.retry($event)"
             @discard="chatClient?.discard($event)"
             @read="chatClient?.markRead()"

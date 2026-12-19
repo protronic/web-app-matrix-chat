@@ -1,28 +1,56 @@
 <script setup lang="ts">
-import {computed, onBeforeUnmount, onMounted, ref, shallowRef, watch} from 'vue';
+import {
+  computed,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+  useTemplateRef,
+  watch,
+} from 'vue';
 import {useGettext} from 'vue3-gettext';
 import type {ChatSession} from '../auth/session';
 import {useChatSession} from '../composables/useChatSession';
+import {usePanelHeight} from '../composables/usePanelHeight';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
+import {
+  pickAttachment,
+  sendAttachments,
+  type PickFile,
+} from '../files/attach';
+import type {ResourceLookup} from '../files/lookup';
+import type {FileReference} from '../files/reference';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import {createSpaceChat, emptySpaceChatState, type SpaceChat} from '../space/spaceChat';
 import type {SpaceDirectory} from '../space/members';
 import {elementRoomUrl} from '../ui/element';
 import ChatNotice from './ChatNotice.vue';
+import type {FileCardContext} from './FileCard.vue';
 import RoomConversation from './RoomConversation.vue';
 
 const props = defineProps<{
   config: ChatConfigResult;
   userId?: string;
   redirectUri?: string;
+  /** Base address of OpenCloud Web, used for permanent file links. */
+  openCloudUrl: string;
+  /** Lookup of OpenCloud resources for file cards, if the host provides it. */
+  lookupResource?: ResourceLookup;
+  /** Opens the OpenCloud file picker in the current space, if the host provides it. */
+  pickFile?: PickFile;
   /** Null while the host is not showing a single project-space selection. */
   space: {id: string; name: string} | null;
   directory: SpaceDirectory;
 }>();
 
 const {$gettext} = useGettext();
+const fileCards = computed<FileCardContext | undefined>(() =>
+  props.lookupResource
+    ? {baseUrl: props.openCloudUrl, lookup: props.lookupResource}
+    : undefined,
+);
 const {
   problem,
   deps,
@@ -43,6 +71,13 @@ const chatClient = shallowRef<ChatClient | null>(null);
 const spaceChat = shallowRef<SpaceChat | null>(null);
 const chat = useStore(() => chatClient.value?.state, emptyChatState);
 const panel = useStore(() => spaceChat.value?.state, emptySpaceChatState);
+const panelElement = useTemplateRef<HTMLElement>('panelElement');
+const panelHeight = usePanelHeight(panelElement);
+const panelStyle = computed(() =>
+  panelHeight.value === null
+    ? undefined
+    : {height: `${panelHeight.value}px`, flex: 'none'},
+);
 
 function stopSpaceChat() {
   spaceChat.value?.stop();
@@ -59,6 +94,7 @@ function startSpaceChat(current: ChatSession) {
   const directory = props.directory;
   const client = startChatClient({
     homeserverUrl: current.homeserverUrl,
+    openCloudUrl: props.openCloudUrl,
     userId: current.userId,
     deviceId: current.deviceId,
     accessToken: tokenSource.accessToken,
@@ -121,6 +157,26 @@ const selectedRoomElementUrl = computed(() =>
     : undefined,
 );
 
+/** The sidebar tab starts the picker in the space whose chat it shows. */
+async function composerPickFile(): Promise<FileReference | null> {
+  const pickFile = props.pickFile;
+  const space = props.space;
+  if (!pickFile || !space) return null;
+  return pickAttachment(props.openCloudUrl, pickFile, {spaceId: space.id});
+}
+
+/** Captures the open room before the asynchronous batch starts. */
+function sendMessage(text: string, attachments: FileReference[]) {
+  const client = chatClient.value;
+  const roomId = timeline.value?.roomId;
+  if (!client || !roomId) return;
+  if (attachments.length === 0) {
+    client.sendText(text);
+    return;
+  }
+  void sendAttachments(client, roomId, text, attachments);
+}
+
 function setUp() {
   void spaceChat.value?.setUp();
 }
@@ -142,8 +198,10 @@ onBeforeUnmount(() => {
 
 <template>
   <section
+    ref="panelElement"
     class="matrix-chat-space-panel"
     data-testid="matrix-chat-space-panel"
+    :style="panelStyle"
     :data-state="panelStatus"
     :data-reconcile="panel.reconcile"
     :aria-label="$gettext('Chat')"
@@ -419,10 +477,12 @@ onBeforeUnmount(() => {
           :timeline="timeline"
           :peer-without-account="timeline.peerWithoutAccount"
           :element-room-url="selectedRoomElementUrl"
+          :file-cards="fileCards"
+          :pick-file="pickFile ? composerPickFile : undefined"
           :show-back="false"
           :now="now"
           @load-older="chatClient?.loadOlder()"
-          @send="chatClient?.sendText($event)"
+          @send="sendMessage"
           @retry="chatClient?.retry($event)"
           @discard="chatClient?.discard($event)"
           @read="chatClient?.markRead()"
@@ -548,13 +608,19 @@ onBeforeUnmount(() => {
 }
 
 .matrix-chat-space-member :deep(.matrix-chat-composer) {
-  flex-wrap: wrap;
+  flex: none;
   gap: 0.5rem;
   padding: 0.5rem 0.75rem 0.75rem;
 }
 
+.matrix-chat-space-member :deep(.matrix-chat-composer-row) {
+  flex-wrap: wrap;
+}
+
+/* Give the input its own visual row without changing the DOM keyboard order. */
 .matrix-chat-space-member :deep(.matrix-chat-composer-input) {
-  flex-basis: 10rem;
+  order: -1;
+  flex-basis: 100%;
 }
 
 .matrix-chat-space-member :deep(.matrix-chat-composer-send) {

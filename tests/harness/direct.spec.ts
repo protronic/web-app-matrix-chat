@@ -3,6 +3,7 @@ import type {MockHomeserver} from '../mocks/homeserver';
 import type {MockUserDirectory} from '../mocks/userDirectory';
 import {chatUrl, expect, expectOnlyFailedRequests, signIn, test} from './fixtures';
 
+const alice = '@alice:matrix.example.org';
 const bob = '@bob:matrix.example.org';
 const bobUser = {id: 'bob-id', displayName: 'Bob Example', username: 'bob'};
 const ownUser = {id: 'alice-id', displayName: 'Alice Example', username: 'alice'};
@@ -179,7 +180,7 @@ test('shows the profile display name of an invited DM peer in the list and title
   homeserver,
 }) => {
   homeserver.addAccount(bob, 'Bob Example');
-  homeserver.addRoom({id: '!dm:x', members: {[bob]: {membership: 'invite'}}});
+  homeserver.addRoom({id: '!dm:x', creator: alice, members: {[bob]: {membership: 'invite'}}});
   homeserver.setDirect(bob, ['!dm:x']);
   await start(page);
 
@@ -202,13 +203,18 @@ test('keeps invited member names and the missing-account hint after a reload', a
   const carol = '@carol:matrix.example.org';
   const newbie = '@newbie:matrix.example.org';
   homeserver.addAccount(bob, 'Bob Example');
-  homeserver.addRoom({id: '!dm:x', members: {[bob]: {membership: 'invite'}}});
+  homeserver.addRoom({id: '!dm:x', creator: alice, members: {[bob]: {membership: 'invite'}}});
   homeserver.setDirect(bob, ['!dm:x']);
   homeserver.addRoom({
     id: '!unnamed:x',
+    creator: alice,
     members: {[carol]: {membership: 'invite', displayName: 'Carol Member'}},
   });
-  homeserver.addRoom({id: '!missing:x', members: {[newbie]: {membership: 'invite'}}});
+  homeserver.addRoom({
+    id: '!missing:x',
+    creator: alice,
+    members: {[newbie]: {membership: 'invite'}},
+  });
   homeserver.setDirect(newbie, ['!missing:x']);
 
   await start(page);

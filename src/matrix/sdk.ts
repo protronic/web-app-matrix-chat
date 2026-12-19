@@ -7,6 +7,8 @@
  * that one registers itself globally, fails if a second copy is loaded on the
  * page and sets up an IndexedDB store for encryption keys.
  */
+import type {RoomMessageEventContent} from 'matrix-js-sdk/lib/@types/events.js';
+import type {ISendEventResponse, MatrixClient} from 'matrix-js-sdk/lib/matrix.js';
 import {type Logger, logger} from 'matrix-js-sdk/lib/logger.js';
 
 export {
@@ -24,6 +26,18 @@ export {
   RoomStateEvent,
   SyncState,
 } from 'matrix-js-sdk/lib/matrix.js';
+
+/**
+ * Sends a room message with extension fields that the SDK's content union does
+ * not declare. The type assertion stays at this SDK boundary.
+ */
+export function sendRoomMessage(
+  client: MatrixClient,
+  roomId: string,
+  content: object,
+): Promise<ISendEventResponse> {
+  return client.sendMessage(roomId, content as RoomMessageEventContent);
+}
 
 const drop = (): void => {};
 

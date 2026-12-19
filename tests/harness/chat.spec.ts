@@ -1,4 +1,4 @@
-import {expect, homeserverUrl as homeserverAddress, test} from './fixtures';
+import {chatUrl, expect, homeserverUrl as homeserverAddress, signIn, test} from './fixtures';
 
 const homeserverUrl = encodeURIComponent(homeserverAddress);
 
@@ -43,4 +43,63 @@ test('still shows the chat when only the address of Element Web is invalid', asy
   await page.goto(`./?homeserverUrl=${homeserverUrl}&elementWebUrl=not-an-address`);
   await expect(page.getByRole('button', {name: 'Sign in'})).toBeVisible();
   await expect(page.getByTestId('matrix-chat-not-configured')).toHaveCount(0);
+});
+
+test('shows earlier sender names as soon as an accepted invitation loads history', async ({
+  page,
+  homeserver,
+}) => {
+  const bob = '@bob:matrix.example.org';
+  const carol = '@carol:matrix.example.org';
+  homeserver.addInvite({
+    id: '!inv:x',
+    name: 'Planning',
+    inviter: bob,
+    inviterName: 'Bob',
+    roomVersion: '12',
+    events: [
+      {
+        type: 'm.room.member',
+        sender: carol,
+        state_key: carol,
+        content: {membership: 'join', displayname: 'Carol'},
+      },
+      {sender: bob, body: 'From Bob'},
+      {sender: carol, body: 'From Carol'},
+    ],
+  });
+  await page.goto(chatUrl());
+  await signIn(page);
+
+  const historyResponse = page.waitForResponse((response) => /\/messages\?/.test(response.url()));
+  await page.getByRole('button', {name: 'Accept the invitation to Planning'}).click();
+  const payload = (await (await historyResponse).json()) as {
+    state?: Array<{type?: string; state_key?: string; content?: Record<string, unknown>}>;
+  };
+  expect(payload.state).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        type: 'm.room.member',
+        state_key: carol,
+        content: {membership: 'join', displayname: 'Carol'},
+      }),
+    ]),
+  );
+
+  await expect(page).toHaveURL(/#\/!inv:x$/);
+  for (const [text, senderName] of [
+    ['From Bob', 'Bob'],
+    ['From Carol', 'Carol'],
+  ]) {
+    const message = page.getByTestId('matrix-chat-message').filter({hasText: text});
+    await expect(message).toBeVisible();
+    await expect(message.locator('.matrix-chat-message-sender')).toHaveText(senderName);
+  }
+  expect(
+    homeserver.requests.filter(
+      (request) =>
+        request.method === 'GET' &&
+        decodeURIComponent(new URL(request.url).pathname).endsWith('/rooms/!inv:x/members'),
+    ),
+  ).toEqual([]);
 });
