@@ -60,6 +60,7 @@ test('loads matrix-js-sdk after the sign-in only and shows the rooms of the home
   expect(await page.evaluate(async () => (await indexedDB.databases()).length)).toBe(0);
   expect(await page.evaluate(() => Object.keys(window.localStorage).sort())).toEqual([
     'matrix-chat:client',
+    'matrix-chat:devices',
     'matrix-chat:session',
   ]);
 });

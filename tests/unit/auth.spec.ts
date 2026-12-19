@@ -2,6 +2,7 @@ import {readFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
+import {deviceIdsStorageKey, rememberedDeviceId} from '../../src/auth/deviceId';
 import {AuthError} from '../../src/auth/errors';
 import {clientStorageKey, signIn, type SignInRequest} from '../../src/auth/login';
 import {
@@ -17,6 +18,7 @@ import {
   createCodeVerifier,
   createDeviceId,
   createState,
+  isDeviceId,
 } from '../../src/auth/pkce';
 import {callbackMessageType, type PopupWindow, waitForPopupAnswer} from '../../src/auth/popup';
 import {
@@ -44,6 +46,12 @@ function memoryStorage(): KeyValueStorage & {values: Map<string, string>} {
     setItem: (key, value) => void values.set(key, value),
     removeItem: (key) => void values.delete(key),
   };
+}
+
+type StoredDevice = {ownerId: string; homeserverUrl: string; deviceId: string};
+
+function storedDevices(storage: ReturnType<typeof memoryStorage>): StoredDevice[] {
+  return JSON.parse(storage.values.get(deviceIdsStorageKey) ?? '[]') as StoredDevice[];
 }
 
 type Listener = (event: MessageEvent) => void;
@@ -193,6 +201,142 @@ describe('PKCE and state', () => {
   });
 });
 
+describe('remembered device ids', () => {
+  it('reuses an id per owner and homeserver and keeps the other pairs', () => {
+    const storage = memoryStorage();
+    const first = rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl);
+    expect(isDeviceId(first)).toBe(true);
+    expect(rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl)).toBe(first);
+
+    const otherOwner = rememberedDeviceId(storage, globalThis.crypto, 'bob-id', homeserverUrl);
+    const otherHomeserver = rememberedDeviceId(
+      storage,
+      globalThis.crypto,
+      'alice-id',
+      'https://other.example.org',
+    );
+    expect(otherOwner).not.toBe(first);
+    expect(otherHomeserver).not.toBe(first);
+    expect(rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl)).toBe(first);
+    expect(storedDevices(storage)).toEqual([
+      {ownerId: 'alice-id', homeserverUrl, deviceId: first},
+      {ownerId: 'alice-id', homeserverUrl: 'https://other.example.org', deviceId: otherHomeserver},
+      {ownerId: 'bob-id', homeserverUrl, deviceId: otherOwner},
+    ]);
+  });
+
+  it.each([
+    ['too short', 'ABC'],
+    ['lowercase', 'abcdefghij'],
+    ['not a string', 42],
+  ])('replaces a stored id that is %s', (_name, invalidId) => {
+    const storage = memoryStorage();
+    storage.values.set(
+      deviceIdsStorageKey,
+      JSON.stringify([{ownerId: 'alice-id', homeserverUrl, deviceId: invalidId}]),
+    );
+
+    const created = rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl);
+    expect(isDeviceId(created)).toBe(true);
+    expect(created).not.toBe(invalidId);
+    expect(storedDevices(storage)).toEqual([
+      {ownerId: 'alice-id', homeserverUrl, deviceId: created},
+    ]);
+  });
+
+  it('treats broken JSON and foreign-shaped content as empty', () => {
+    for (const raw of ['{broken', JSON.stringify({devices: []})]) {
+      const storage = memoryStorage();
+      storage.values.set(deviceIdsStorageKey, raw);
+      const created = rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl);
+      expect(isDeviceId(created)).toBe(true);
+      expect(storedDevices(storage)).toEqual([
+        {ownerId: 'alice-id', homeserverUrl, deviceId: created},
+      ]);
+    }
+  });
+
+  it('discards invalid entries when writing and preserves valid other pairs', () => {
+    const storage = memoryStorage();
+    const other = {ownerId: 'bob-id', homeserverUrl, deviceId: 'ABCDEFGHIJ'};
+    storage.values.set(
+      deviceIdsStorageKey,
+      JSON.stringify([
+        null,
+        {ownerId: 'alice-id', homeserverUrl, deviceId: 'invalid'},
+        other,
+        other,
+        {ownerId: 'bob-id', homeserverUrl, deviceId: null},
+      ]),
+    );
+
+    const created = rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl);
+    expect(storedDevices(storage)).toEqual([
+      {ownerId: 'alice-id', homeserverUrl, deviceId: created},
+      other,
+    ]);
+  });
+
+  it('keeps only the twenty most recently used entries', () => {
+    const storage = memoryStorage();
+    storage.values.set(
+      deviceIdsStorageKey,
+      JSON.stringify(
+        Array.from({length: 20}, (_, index) => ({
+          ownerId: `user-${index}`,
+          homeserverUrl,
+          deviceId: 'ABCDEFGHIJ',
+        })),
+      ),
+    );
+
+    // Using the oldest entry makes it newest; the next new pair evicts user-18.
+    expect(rememberedDeviceId(storage, globalThis.crypto, 'user-19', homeserverUrl)).toBe(
+      'ABCDEFGHIJ',
+    );
+    expect(storedDevices(storage)[0].ownerId).toBe('user-19');
+    const created = rememberedDeviceId(storage, globalThis.crypto, 'new-user', homeserverUrl);
+    const retained = storedDevices(storage);
+    expect(retained).toHaveLength(20);
+    expect(retained[0]).toEqual({ownerId: 'new-user', homeserverUrl, deviceId: created});
+    expect(retained.some((entry) => entry.ownerId === 'user-19')).toBe(true);
+    expect(retained.some((entry) => entry.ownerId === 'user-18')).toBe(false);
+  });
+
+  it('returns an id when storage reads or writes fail', () => {
+    const readFailure: KeyValueStorage = {
+      getItem: () => {
+        throw new Error('read failed');
+      },
+      setItem: () => {
+        throw new Error('write failed');
+      },
+      removeItem: () => {},
+    };
+    expect(
+      isDeviceId(rememberedDeviceId(readFailure, globalThis.crypto, 'alice-id', homeserverUrl)),
+    ).toBe(true);
+
+    const writeFailure: KeyValueStorage = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('write failed');
+      },
+      removeItem: () => {},
+    };
+    expect(
+      isDeviceId(rememberedDeviceId(writeFailure, globalThis.crypto, 'alice-id', homeserverUrl)),
+    ).toBe(true);
+
+    const storage = memoryStorage();
+    const existing = rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl);
+    storage.setItem = () => {
+      throw new Error('write failed');
+    };
+    expect(rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl)).toBe(existing);
+  });
+});
+
 describe('authorization address', () => {
   it('asks for a code with PKCE, the API scope and the device id in the scope', () => {
     const url = new URL(
@@ -314,9 +458,74 @@ describe('sign-in through the popup', () => {
     expect(await createCodeChallenge(globalThis.crypto, tokenRequest.get('code_verifier'))).toBe(
       visited.searchParams.get('code_challenge'),
     );
-    // Only the session and the client registration are kept, nothing of the flow itself.
-    expect([...storage.values.keys()].sort()).toEqual([clientStorageKey, sessionStorageKey]);
+    // Only the session, client registration and non-secret device id are kept.
+    expect([...storage.values.keys()].sort()).toEqual([
+      clientStorageKey,
+      deviceIdsStorageKey,
+      sessionStorageKey,
+    ]);
     expect([...storage.values.values()].join()).not.toContain(tokenRequest.get('code_verifier'));
+  });
+
+  it('reuses the same device id on consecutive sign-ins', async () => {
+    const {homeserver, deps, request} = setup();
+    const first = await signIn(deps, request());
+    const secondRequest = request();
+    const second = await signIn(deps, secondRequest);
+
+    expect(second.deviceId).toBe(first.deviceId);
+    expect(homeserver.devices).toHaveLength(1);
+    expect(homeserver.devices[0].deviceId).toBe(first.deviceId);
+    const visited = new URL((secondRequest.popup as FakePopup).visited[0]);
+    expect(visited.searchParams.get('scope')).toBe(
+      `urn:matrix:client:api:* urn:matrix:client:device:${first.deviceId}`,
+    );
+  });
+
+  it('reuses the id after sign-out while revocation removes only the session', async () => {
+    const {homeserver, storage, deps, request, requestsTo} = setup();
+    const first = await signIn(deps, request());
+    const remembered = storage.values.get(deviceIdsStorageKey);
+
+    await discardSession(deps);
+    expect(readSession(storage)).toBeNull();
+    expect(homeserver.devices).toHaveLength(0);
+    expect(requestsTo('/revoke')).toHaveLength(1);
+    expect(storage.values.get(deviceIdsStorageKey)).toBe(remembered);
+
+    const second = await signIn(deps, request());
+    expect(second.deviceId).toBe(first.deviceId);
+    expect(homeserver.devices).toHaveLength(1);
+    expect(homeserver.devices[0].deviceId).toBe(first.deviceId);
+  });
+
+  it('uses another id for another owner without forgetting the first', async () => {
+    const {homeserver, storage, deps, request} = setup();
+    const first = await signIn(deps, request());
+    const second = await signIn(deps, request({ownerId: 'bob-id'}));
+
+    expect(second.deviceId).not.toBe(first.deviceId);
+    expect(homeserver.devices).toHaveLength(2);
+    expect(rememberedDeviceId(storage, globalThis.crypto, 'alice-id', homeserverUrl)).toBe(
+      first.deviceId,
+    );
+  });
+
+  it('keeps the remembered id after a failed sign-in', async () => {
+    const {homeserver, storage, deps, request} = setup();
+    homeserver.failNext('/token', 400, {error: 'invalid_grant'});
+    expect((await failure(signIn(deps, request()))).code).toBe('rejected');
+
+    const remembered = storage.values.get(deviceIdsStorageKey);
+    const entries = storedDevices(storage);
+    expect(entries).toHaveLength(1);
+    expect(readSession(storage)).toBeNull();
+    expect(storage.values.get(deviceIdsStorageKey)).toBe(remembered);
+
+    const session = await signIn(deps, request());
+    expect(session.deviceId).toBe(entries[0].deviceId);
+    expect(homeserver.devices).toHaveLength(1);
+    expect(homeserver.devices[0].deviceId).toBe(entries[0].deviceId);
   });
 
   it('remembers the client and registers again after the server refused it', async () => {
