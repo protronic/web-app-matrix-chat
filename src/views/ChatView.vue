@@ -104,7 +104,7 @@ const notificationHint = computed(() => {
       );
     case 'denied':
       return $gettext(
-        'Browser notifications are blocked. Allow them in the browser site settings: open the icon next to the address, then Site settings and Notifications.',
+        'Notifications are blocked for this site in the browser. Allow them in the browser settings for this site, for example via the icon next to the address, then turn this switch on again.',
       );
     case 'default':
       return $gettext(

@@ -14,7 +14,7 @@ Stand: „Step 3“ (Dateien im Chat, Issue #13) ist in der App umgesetzt (Verwe
 teilen“ und Anhängen im Schreibfeld). „Step 4“ (Benachrichtigungen und Abschluss) ist vollständig
 umgesetzt (Issues #23–#26: Abgleich im Hintergrund ohne SDK, Kopfleiste mit Symbol und Zähler,
 Browser-Benachrichtigungen sowie Abschluss mit Lizenzdatei, Release-Zip und README). Die Abnahme am
-Demo-Stack steht aus (Issue #27).
+Demo-Stack ist erfolgt (Issue #27, geschlossen).
 
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:

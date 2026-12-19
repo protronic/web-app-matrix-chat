@@ -9,17 +9,12 @@ const props = defineProps<{
   open: (roomId?: string) => void;
 }>();
 
-const {$gettext, $ngettext} = useGettext();
+const {$gettext} = useGettext();
 
 const countLabel = computed(() => formatHeaderCount(props.total));
 const label = computed(() => {
   if (props.total <= 0) return $gettext('Chat');
-  return $ngettext(
-    'Chat, %{count} unread message',
-    'Chat, %{count} unread messages',
-    props.total,
-    {count: props.total},
-  );
+  return $gettext('Chat, %{count} unread', {count: String(props.total)});
 });
 
 function openChat() {

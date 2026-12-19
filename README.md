@@ -6,8 +6,8 @@ Benutzer melden sich mit ihrem OpenCloud-Konto an, ohne ein Passwort einzugeben.
 **Stand:** Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben, Direktnachrichten per Namenssuche,
 Chat-Tab für Projekt-Spaces und Dateiverweise sind umgesetzt. „Schritt 4“ (Benachrichtigungen und
 Abschluss) ist ebenfalls umgesetzt: Abgleich im Hintergrund, Symbol mit Zähler in der Kopfleiste,
-optionale Browser-Benachrichtigungen, Lizenzdatei und Release-Zip. Die Abnahme am Demo-Stack steht
-aus (Issue #27, von einem Menschen).
+optionale Browser-Benachrichtigungen, Lizenzdatei und Release-Zip. Die Abnahme am Demo-Stack ist
+erfolgt (Issue #27).
 
 - Homeserver, Element Web und der Keycloak-Client kommen aus
   [protronic/opencloud-compose](https://github.com/protronic/opencloud-compose) (Verzeichnis

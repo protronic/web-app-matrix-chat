@@ -237,8 +237,9 @@ test('explains denied permission, stays off and does not ask again', async ({
   await toggle.click();
 
   const hint = page.getByTestId('matrix-chat-notification-hint');
-  await expect(hint).toContainText('Browser notifications are blocked');
-  await expect(hint).toContainText('Site settings');
+  await expect(hint).toContainText('Notifications are blocked for this site in the browser');
+  await expect(hint).toContainText('turn this switch on again');
+  await expect(hint).not.toContainText('Site settings');
   await expect(hint).toHaveAttribute('role', 'status');
   await expect(toggle).not.toBeChecked();
   expect(await permissionRequests(page)).toBe(1);
