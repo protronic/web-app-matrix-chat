@@ -220,6 +220,7 @@ sich die App dort selbst (ohne Secret).
   ab; die App enthält keinen Krypto-Code und kein WASM. Verschlüsselte Nachrichten erscheinen nur
   als Hinweis.
 - **Keine Threads, Anrufe und Einstellungen.** Dafür verweist die App auf Element Web.
+  Thread-Nachrichten erscheinen als gewöhnliche Nachrichten im Verlauf.
 - **Direktnachrichten mit einer Person.** „Neue Unterhaltung“ legt genau eine Direktnachricht
   an oder öffnet eine vorhandene. Weitere Räume außerhalb der Space-Räume entstehen nur in Element
   Web. Die App zeigt Räume, in denen der Benutzer Mitglied ist, und Einladungen.

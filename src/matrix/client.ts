@@ -292,6 +292,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   const directOpenings = new Map<string, Promise<string | null>>();
   const profileChecks = new Map<string, Promise<ProfileResult>>();
   const profileResults = new Map<string, ProfileResult>();
+  /** Last event with a read request started in each room, including failed requests. */
+  const readMarkersSent = new Map<string, string>();
   /**
    * False until the first complete answer, and while a reconnect or a limited
    * timeline makes it unsafe to distinguish new events from old ones.
@@ -314,6 +316,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     syncedMemberships.clear();
     knownInvites.clear();
     loadingOlder.clear();
+    readMarkersSent.clear();
     const running = client;
     client = null;
     if (running) {
@@ -1407,12 +1410,20 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       );
       const eventId = latest?.getId();
       if (!latest || !eventId) return;
+      // A refresh caused by our own receipt must not send the same marker again.
+      if (readMarkersSent.get(room.roomId) === eventId) return;
       const {Total, Highlight} = sdk.NotificationCountType;
       const unread = room.getUnreadNotificationCount(Total) > 0;
       if (!unread && room.hasUserReadEvent(options.userId, eventId)) return;
+      // Keep failures recorded too: retrying from their refresh could recreate
+      // the same microtask loop. A newer event has a different id and can be marked.
+      readMarkersSent.set(room.roomId, eventId);
       // The counter does not wait for the homeserver; its next answer confirms it.
       room.setUnreadNotificationCount(Total, 0);
       room.setUnreadNotificationCount(Highlight, 0);
+      // `/read_markers` is unthreaded and clears every server-side thread counter.
+      // The SDK's aggregate getter includes them, so clear the local ones as well.
+      room.resetThreadUnreadNotificationCountFromSync();
       // Read receipt and read marker in one request.
       client.setRoomReadMarkers(room.roomId, eventId, latest).catch(() => {});
       queueRefresh();

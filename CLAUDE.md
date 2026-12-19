@@ -177,7 +177,11 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   findet vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Ältere
   Nachrichten lädt `client.ts` mit `paginateEventTimeline`, nicht mit `scrollback`: Nur so
   gelangen die Mitglieds-Ereignisse aus `/messages` in den Zustand, aus dem die Absendernamen
-  der älteren Nachrichten stammen. Nur `sdk.ts` importiert das SDK und wird per `import()`
+  der älteren Nachrichten stammen. Thread-Nachrichten erscheinen ohne `threadSupport` als
+  gewöhnliche Nachrichten im Verlauf; `markRead` setzt auch die Thread-Zähler zurück (Tuwunel
+  liefert sie wegen `unread_thread_notifications` getrennt, das SDK summiert sie) und sendet je
+  neuestem Ereignis höchstens eine Leseanfrage, ohne bei wiederholtem Aufruf erneut zu
+  aktualisieren. Nur `sdk.ts` importiert das SDK und wird per `import()`
   geladen; außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token:
   `authFetch.ts` setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt
   im Build die Verschlüsselung des SDK (`vite.config.ts`).
@@ -227,7 +231,9 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   (Option `elementHacks` wie das in offiziellen Images aktive Feature `element_hacks`).
   `/sync` liefert `unread_notifications` wie Tuwunel nur bei Timeline-Ereignissen oder
   vorgerücktem Lesezeiger (Felder optional, bei `limit: 0` still), beachtet Timeline-/State-
-  Typfilter und meldet Einladungen inkrementell nur neu. `readElsewhere(roomId, eventId?)` bildet
+  Typfilter und meldet Einladungen inkrementell nur neu; `threadUnread` hält die Thread-Zähler bei
+  `unread_thread_notifications` getrennt, und `/read_markers` löscht alle Zähler.
+  `readElsewhere(roomId, eventId?)` bildet
   das Lesen in einem anderen Client nach, `openSyncs()`/`maxOpenSyncs()` zählen offene
   `/sync`-Aufrufe beziehungsweise deren Höchststand. `/pushrules/` liefert Standard-Push-Regeln;
   `setRoomMuted(roomId, muted?)` setzt vor dem Start eine raumspezifische `dont_notify`-Regel oder
@@ -256,6 +262,7 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   `index.html` den Body der Sidebar aus OpenCloud Web 9.0.0 mit fester Höhe, `overflow: auto`,
   Padding, `.sidebar-panel__body-content` und dem Flex-Wrapper ohne feste Höhe nach.
   `tests/harness/space-layout.spec.ts` prüft daran langen Verlauf, Scrollen und Größenänderungen.
+  `tests/harness/threads.spec.ts` prüft Thread-Nachrichten in Ansicht, Space-Tab und Kopfleiste.
   Der Dialog wird in `tests/harness/share.spec.ts` geprüft, Dateikarten in weiteren Browser-Tests in
   `tests/harness/` und das Anhängen in `tests/harness/attach.spec.ts`. Die Query-Option
   `pickFile=<JSON-Array>` bildet die Dateiauswahl nach: Objekte liefern nacheinander Ressourcen,
