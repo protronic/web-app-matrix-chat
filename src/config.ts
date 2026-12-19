@@ -7,6 +7,8 @@ export type ChatConfig = {
   homeserverUrl: string;
   /** Base address of Element Web, without a trailing slash; absent when not configured or invalid. */
   elementWebUrl?: string;
+  /** Background reconciliation of unread counters, display in the header, and browser notifications; on by default. */
+  notifications: boolean;
 };
 
 /** Why an address can't be used: not given at all, or given but not acceptable. */
@@ -63,6 +65,12 @@ function parseBaseUrl(raw: unknown): UrlResult {
   return {url: url.origin + url.pathname.replace(/\/+$/, '')};
 }
 
+/** Only an explicit boolean or string `false` disables notifications. */
+function parseNotifications(raw: unknown): boolean {
+  if (raw === false) return false;
+  return typeof raw !== 'string' || raw.trim().toLowerCase() !== 'false';
+}
+
 /**
  * Checks the raw configuration of the app. Never throws: what the administrator
  * wrote may be anything.
@@ -75,10 +83,17 @@ export function parseChatConfig(raw: unknown): ChatConfigResult {
   if ('problem' in homeserver) return {ok: false, homeserverUrlProblem: homeserver.problem};
 
   const elementWeb = parseBaseUrl(values.elementWebUrl);
+  const notifications = parseNotifications(values.notifications);
   if ('url' in elementWeb) {
-    return {ok: true, config: {homeserverUrl: homeserver.url, elementWebUrl: elementWeb.url}};
+    return {
+      ok: true,
+      config: {homeserverUrl: homeserver.url, elementWebUrl: elementWeb.url, notifications},
+    };
   }
-  const result: ChatConfigResult = {ok: true, config: {homeserverUrl: homeserver.url}};
+  const result: ChatConfigResult = {
+    ok: true,
+    config: {homeserverUrl: homeserver.url, notifications},
+  };
   if (elementWeb.problem === 'invalid') result.elementWebUrlProblem = 'invalid';
   return result;
 }

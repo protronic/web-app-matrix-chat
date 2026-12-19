@@ -2,6 +2,7 @@ import {
   type ActionExtension,
   type ApplicationInformation,
   type AppMenuItemExtension,
+  type CustomComponentExtension,
   type Extension,
   type FileAction,
   type SidebarPanelExtension,
@@ -14,14 +15,16 @@ import {
   useConfigStore,
   useMessages,
   useModals,
+  useRouter,
   useSpacesStore,
   useUserStore,
 } from '@opencloud-eu/web-pkg';
-import {computed, defineAsyncComponent, markRaw, watch} from 'vue';
+import {computed, defineAsyncComponent, markRaw, shallowRef, watch} from 'vue';
 import type {RouteRecordRaw} from 'vue-router';
 import {useGettext} from 'vue3-gettext';
 import translations from '../l10n/translations.json';
 import {appId, appPath, chatRouteName} from './app';
+import HeaderChatIndicator from './components/HeaderChatIndicator.vue';
 import {browserDeps} from './auth/browser';
 import {followOwner} from './auth/session';
 import {parseChatConfig} from './config';
@@ -32,6 +35,14 @@ import {
   shareSpace,
   type ShareResourceLike,
 } from './files/share';
+import {createBrowserNotifications} from './notify/browserNotifications';
+import {createNotificationClaims} from './notify/dedupe';
+import {
+  createHeaderUnread,
+  type HeaderUnreadState,
+  type UnreadLink,
+} from './notify/headerUnread';
+import {createBrowserNotifier} from './notify/notifier';
 import {graphSpaceDirectory, type GraphGet} from './space/graphDirectory';
 import {graphUserSearch} from './ui/userSearch';
 import {panelSpace, type SpacePanelItem} from './ui/spacePanel';
@@ -55,6 +66,8 @@ export const redirectUri = new URL(/* @vite-ignore */ '../signin-callback.html',
 export default defineWebApplication({
   setup({applicationConfig}) {
     const {$gettext} = useGettext();
+    // Classic app setup runs in app.runWithContext; web-pkg injects the host router here.
+    const router = useRouter();
     const userStore = useUserStore();
     const clientService = useClientService();
     const capabilityStore = useCapabilityStore();
@@ -79,6 +92,47 @@ export default defineWebApplication({
 
     // From `config` of the app in apps.yaml; the view explains what is missing or wrong.
     const config = parseChatConfig(applicationConfig);
+    const openChat = (roomId?: string): void => {
+      void router.push({name: chatRouteName, params: roomId ? {roomId} : {}});
+    };
+
+    const notificationRuntime =
+      config.ok === true && config.config.notifications
+        ? (() => {
+            const deps = browserDeps();
+            const notifier = createBrowserNotifier({
+              storage: deps.storage,
+              api: createBrowserNotifications(),
+              claims: createNotificationClaims({storage: deps.storage}),
+              windowFocused: () => document.hasFocus(),
+              documentVisible: () => document.visibilityState === 'visible',
+              focusWindow: () => window.focus(),
+              $gettext,
+              open: openChat,
+            });
+            const headerUnread = createHeaderUnread({
+              deps,
+              homeserverUrl: config.config.homeserverUrl,
+              ownerId: userStore.user?.id,
+              onNews: notifier.handleNews,
+            });
+            return {notifier, headerUnread};
+          })()
+        : undefined;
+    const notifier = notificationRuntime?.notifier;
+    const headerUnread = notificationRuntime?.headerUnread;
+    const unread: UnreadLink | undefined = headerUnread;
+    // Application setup has no component unmount hook; both live until the host unloads the app.
+    const headerState = shallowRef<HeaderUnreadState>(
+      headerUnread?.state.getSnapshot() ?? {
+        visible: false,
+        total: 0,
+        singleUnreadRoomId: null,
+      },
+    );
+    headerUnread?.state.subscribe((snapshot) => {
+      headerState.value = snapshot;
+    });
 
     const pickFile: PickFile = (options) =>
       new Promise((resolve) => {
@@ -145,7 +199,15 @@ export default defineWebApplication({
     // for the identity provider. `sync`, so that the revocation is sent before that.
     watch(
       () => userStore.user?.id,
-      (id, previousId) => void followOwner(browserDeps(), id, previousId),
+      (id, previousId) =>
+        void followOwner(browserDeps(), id, previousId)
+          .catch(() => {
+            // Storage is revalidated below even if claiming or revocation failed.
+          })
+          .finally(() => {
+            headerUnread?.setOwner(id);
+            headerUnread?.sessionChanged();
+          }),
       {immediate: true, flush: 'sync'},
     );
 
@@ -168,6 +230,8 @@ export default defineWebApplication({
           openCloudUrl: configStore.serverUrl,
           lookupResource,
           pickFile,
+          unread,
+          notifier,
           userId: userStore.user?.id,
           roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
           searchUsers,
@@ -207,6 +271,8 @@ export default defineWebApplication({
             openCloudUrl: configStore.serverUrl,
             lookupResource,
             pickFile,
+            unread,
+            notifier,
             userId: userStore.user?.id,
             space: panelSpace(context),
             directory: spaceDirectory,
@@ -243,6 +309,8 @@ export default defineWebApplication({
               references,
               space: shareSpace(space),
               config,
+              unread,
+              notifier,
               userId: userStore.user?.id,
               redirectUri,
               openCloudUrl: configStore.serverUrl,
@@ -276,7 +344,22 @@ export default defineWebApplication({
         extensionPointIds: ['global.files.context-actions', 'global.files.batch-actions'],
         action: shareAction,
       };
-      return [menuItem, sidebarPanel, shareToChat];
+      const result: Extension[] = [menuItem, sidebarPanel, shareToChat];
+      if (config.ok === true && config.config.notifications && headerState.value.visible) {
+        const headerIndicator: CustomComponentExtension = {
+          id: `app.${appId}.headerIndicator`,
+          type: 'customComponent',
+          extensionPointIds: ['app.runtime.header.right'],
+          content: markRaw(HeaderChatIndicator),
+          componentProps: () => ({
+            total: headerState.value.total,
+            singleUnreadRoomId: headerState.value.singleUnreadRoomId,
+            open: openChat,
+          }),
+        };
+        result.push(headerIndicator);
+      }
+      return result;
     });
 
     return {

@@ -20,6 +20,7 @@ import {
   type Invite,
   type Message,
   type MessageStatus,
+  type NotificationCandidate,
   type RoomSummary,
   type SpaceRoomMember,
   type SpaceRoomSnapshot,
@@ -40,6 +41,8 @@ export type ChatClientOptions = {
   fetch: FetchLike;
   /** Called once when the homeserver does not accept the session any more. */
   onSignedOut?: () => void;
+  /** New live messages and invitations; callback failures are isolated from the client. */
+  onNotification?: (candidate: NotificationCandidate) => void;
   /** Loads matrix-js-sdk; the dynamic import of `./sdk` by default. */
   loadSdk?: () => Promise<MatrixSdk>;
   /** Messages per room in the first answer of the homeserver. */
@@ -289,15 +292,27 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   const directOpenings = new Map<string, Promise<string | null>>();
   const profileChecks = new Map<string, Promise<ProfileResult>>();
   const profileResults = new Map<string, ProfileResult>();
+  /**
+   * False until the first complete answer, and while a reconnect or a limited
+   * timeline makes it unsafe to distinguish new events from old ones.
+   */
+  let notificationsReady = false;
+  /** Every timeline object is considered once, including initial/backfilled ones. */
+  const seenTimelineEvents = new WeakSet<MatrixEvent>();
+  /** Room ids with an invitation known after the first complete answer. */
+  const knownInvites = new Set<string>();
+  let invitesInitialized = false;
 
   /** Ends everything and leaves an empty state with this connection state. */
   function shutDown(finalState: 'stopped' | 'signed-out'): void {
     if (stopped) return;
     stopped = true;
     connection = finalState;
+    notificationsReady = false;
     autoBackfill = null;
     syncedRooms.clear();
     syncedMemberships.clear();
+    knownInvites.clear();
     loadingOlder.clear();
     const running = client;
     client = null;
@@ -323,6 +338,15 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
 
   function ensureCurrent(running: MatrixClient): void {
     if (stopped || client !== running) throw new Error('The Matrix client is stopped');
+  }
+
+  function emitNotification(candidate: NotificationCandidate): void {
+    if (stopped || !notificationsReady || !options.onNotification) return;
+    try {
+      options.onNotification(candidate);
+    } catch {
+      // A notification consumer must never interrupt sync or the chat state.
+    }
   }
 
   function ownMembership(roomId: string): 'join' | 'invite' | null {
@@ -375,9 +399,10 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   }
 
   /** Names an unnamed room from its current members, not from SDK heroes. */
-  function unnamedRoomName(room: Room): string {
+  function unnamedRoomName(room: Room, allowFallback = true): string {
     return (
-      formatRoomMemberNames(roomMemberNames(room)) || options.emptyRoomName || 'Unnamed room'
+      formatRoomMemberNames(roomMemberNames(room)) ||
+      (allowFallback ? options.emptyRoomName || 'Unnamed room' : '')
     );
   }
 
@@ -414,12 +439,24 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   }
 
   /** Keeps explicit names and aliases, and replaces every generated SDK name. */
-  function roomDisplayName(room: Room): string {
+  function roomDisplayName(room: Room, allowFallback = true): string {
     const explicit = explicitRoomName(room);
     if (explicit) return explicit;
     const normalized = normalizedRoomNames.get(room);
     if (normalized?.fromSdkNames && normalized.name === room.name) return normalized.name;
-    return unnamedRoomName(room);
+    return unnamedRoomName(room, allowFallback);
+  }
+
+  /** The room name used by the room list, or empty when no name is known. */
+  function notificationRoomName(room: Room): string {
+    const peerId = directPeer(room.roomId);
+    return peerId ? directName(room, peerId) : roomDisplayName(room, false);
+  }
+
+  /** A real display name only; the SDK otherwise falls back to the Matrix id. */
+  function notificationSenderName(room: Room, userId: string): string {
+    const name = room.getMember(userId)?.name ?? '';
+    return name !== userId ? name : '';
   }
 
   function toMessage(room: Room, event: MatrixEvent): Message | null {
@@ -479,14 +516,16 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     };
   }
 
-  function toInvite(room: Room): Invite {
+  function toInvite(room: Room, allowFallback = true): Invite {
     const directInviter = room.getDMInviter();
     const inviterId =
       directInviter ?? room.getMember(options.userId)?.events.member?.getSender() ?? '';
     return {
       roomId: room.roomId,
       // An incoming DM carries `is_direct` on our own invite member event.
-      roomName: directInviter ? directName(room, directInviter) : roomDisplayName(room),
+      roomName: directInviter
+        ? directName(room, directInviter)
+        : roomDisplayName(room, allowFallback),
       isSpace: room.isSpaceRoom(),
       inviterId,
       inviterName: directInviter ? directName(room, directInviter) : memberName(room, inviterId),
@@ -696,6 +735,88 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     void fillOpening(opening, room);
   }
 
+  /** Reports one eligible live timeline event, at most once per SDK event object. */
+  function timelineNotification(
+    running: MatrixClient,
+    room: Room,
+    event: MatrixEvent,
+    toStartOfTimeline: boolean | undefined,
+    liveEvent: boolean | undefined,
+  ): void {
+    if (seenTimelineEvents.has(event)) return;
+    seenTimelineEvents.add(event);
+    if (stopped || !notificationsReady || toStartOfTimeline || liveEvent !== true) return;
+    // A room which was not joined after the last completed sync may only be
+    // showing its initial history, not messages which are new to this client.
+    if (!isSyncedJoin(room)) return;
+    if (event.getType() !== 'm.room.message' || room.isSpaceRoom()) return;
+    // Any status marks a local echo, including one whose remote echo is on its way.
+    if (event.status !== null || event.isRedacted()) return;
+    // Edits only change an existing message. We do not notify for them even if
+    // a custom push rule would count the replacing event itself.
+    if (event.getRelation()?.rel_type === 'm.replace') return;
+    const message = toMessage(room, event);
+    if (!message) return;
+
+    let counted = false;
+    try {
+      counted = running.getPushActionsForEvent(event)?.notify === true;
+    } catch {
+      // Missing or malformed rules must not break timeline processing.
+    }
+    const senderId = event.getSender() ?? '';
+    emitNotification({
+      kind: 'message',
+      roomId: room.roomId,
+      roomName: notificationRoomName(room),
+      eventId: message.id,
+      senderId,
+      senderName: notificationSenderName(room, senderId),
+      ...(message.text !== undefined ? {text: message.text} : {}),
+      ...(message.file !== undefined ? {file: message.file} : {}),
+      own: senderId === options.userId,
+      counted,
+    });
+  }
+
+  /** Compares invitations with the last completed refresh and reports new ones once. */
+  function syncInviteNotifications(): void {
+    const running = client;
+    if (stopped || !notificationsReady || !running) return;
+    const current = new Map<string, string>();
+    for (const room of running.getRooms()) {
+      if (room.getMyMembership() !== 'invite') continue;
+      current.set(room.roomId, room.getMember(options.userId)?.events.member?.getId() ?? '');
+    }
+    const previous = new Set(knownInvites);
+    knownInvites.clear();
+    for (const roomId of current.keys()) knownInvites.add(roomId);
+    if (!invitesInitialized) {
+      // Invitations already open in the first answer are not new.
+      invitesInitialized = true;
+      return;
+    }
+
+    for (const [roomId, eventId] of current) {
+      if (stopped) return;
+      // A changed event id alone is not a new invitation while the room stays invited.
+      if (previous.has(roomId)) continue;
+      const room = running.getRoom(roomId);
+      if (!room || room.getMyMembership() !== 'invite') continue;
+      const invite = toInvite(room, false);
+      emitNotification({
+        kind: 'invite',
+        roomId,
+        roomName: invite.roomName,
+        eventId,
+        senderId: invite.inviterId,
+        senderName: notificationSenderName(room, invite.inviterId),
+        own: false,
+        counted: true,
+      });
+    }
+  }
+
   function refresh(): void {
     if (stopped) return;
     if (!client) {
@@ -733,6 +854,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     invites.sort((a, b) => a.roomName.localeCompare(b.roomName));
     const room = selectedRoom();
     store.set({connection, rooms, invites, timeline: room ? toTimeline(room) : null});
+    syncInviteNotifications();
     if (room) maybeAutoBackfill(room);
   }
 
@@ -1155,6 +1277,9 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     client = created;
 
     created.on(ClientEvent.Sync, (state, _previous, data) => {
+      // Timeline events are emitted while an answer is processed, before this
+      // event. The first answer and recovery answers therefore stay silent.
+      notificationsReady = state === SyncState.Prepared || state === SyncState.Syncing;
       if (state === SyncState.Prepared || state === SyncState.Syncing) {
         connection = 'ready';
         // Sync emits this only after the response has been injected into rooms.
@@ -1172,6 +1297,16 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       queueRefresh();
     });
     created.on(HttpApiEvent.SessionLoggedOut, signedOut);
+    created.on(RoomEvent.Timeline, (event, room, toStartOfTimeline, _removed, data) => {
+      if (room) {
+        timelineNotification(created, room, event, toStartOfTimeline, data?.liveEvent);
+      }
+    });
+    created.on(RoomEvent.TimelineReset, () => {
+      // The events following a reset can be old history from a limited answer.
+      // The next Prepared/Syncing notification re-enables reporting afterwards.
+      notificationsReady = false;
+    });
     // Everything that can change what the state shows.
     const changes: string[] = [
       ClientEvent.Room,

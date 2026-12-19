@@ -1,9 +1,17 @@
 import designSystem from '@opencloud-eu/design-system';
-import {type App, type Component, createApp} from 'vue';
-import {createRouter, createWebHashHistory, RouterView} from 'vue-router';
+import {type App, type Component, createApp, defineComponent, h} from 'vue';
+import {
+  createRouter,
+  createWebHashHistory,
+  type RouteRecordRaw,
+  RouterView,
+} from 'vue-router';
 import {createGettext} from 'vue3-gettext';
 import translations from '../../l10n/translations.json';
+import {browserDeps} from '../../src/auth/browser';
+import HeaderChatIndicator from '../../src/components/HeaderChatIndicator.vue';
 import type {ShareResult} from '../../src/components/ShareToChat.vue';
+import {useStore} from '../../src/composables/useStore';
 import {parseChatConfig} from '../../src/config';
 import type {PickFile} from '../../src/files/attach';
 import {cachedResourceLookup, graphResourceLookup} from '../../src/files/lookup';
@@ -13,6 +21,14 @@ import {
   type FileReference,
 } from '../../src/files/reference';
 import type {ShareResourceLike} from '../../src/files/share';
+import {createBrowserNotifications} from '../../src/notify/browserNotifications';
+import {createNotificationClaims} from '../../src/notify/dedupe';
+import {
+  createHeaderUnread,
+  type HeaderUnread,
+  type HeaderUnreadState,
+} from '../../src/notify/headerUnread';
+import {createBrowserNotifier} from '../../src/notify/notifier';
 import {graphSpaceDirectory, type GraphGet} from '../../src/space/graphDirectory';
 import {graphUserSearch} from '../../src/ui/userSearch';
 import {themes} from './themes';
@@ -36,13 +52,20 @@ export type HarnessPickFileResult = ShareResourceLike | null | 'error';
  * are recorded in `window.__harnessPickFileCalls`, including the optional spaceId.
  * Without this query the view and space panel receive no pickFile prop and show
  * no attach button.
+ *
+ * `?panel=header` shows a mocked OpenCloud top bar above the router outlet. With
+ * an empty fragment it starts on `#/harness-files`; the chat route remains
+ * available and receives the same unread link as the header indicator. The
+ * optional `?notifications=<value>` is passed through as app configuration, so
+ * `notifications=false` disables the header and its background sync.
  */
 export type HarnessOptions = {
   /** Language of the interface (`?lang=de`), English by default. */
   language: string;
   /**
    * Configuration of the app as OpenCloud Web would pass it from apps.yaml:
-   * `?homeserverUrl=…` and `?elementWebUrl=…`. A key that is not given is not set.
+   * `?homeserverUrl=…`, `?elementWebUrl=…` and `?notifications=…`. A key that is
+   * not given is not set.
    */
   applicationConfig: Record<string, unknown>;
   /** Id of the signed-in OpenCloud user (`?user=…`), `alice-id` by default. */
@@ -51,8 +74,8 @@ export type HarnessOptions = {
   searchMinLength?: number;
   /** Theme of OpenCloud (`?theme=dark`), the light one by default. */
   theme: keyof typeof themes;
-  /** Show the project-space panel or the file-share dialog instead of the full chat. */
-  panel: 'space' | 'share' | null;
+  /** Show the space panel, the share dialog or the mocked top bar with the router below. */
+  panel: 'space' | 'share' | 'header' | null;
   /** Space passed to the panel or share dialog (`?spaceId=…&spaceName=…`). */
   spaceId: string;
   spaceName: string;
@@ -108,7 +131,7 @@ function readPickFileResults(raw: string | null): HarnessPickFileResult[] | null
 export function readHarnessOptions(search: string): HarnessOptions {
   const params = new URLSearchParams(search);
   const applicationConfig: Record<string, unknown> = {};
-  for (const key of ['homeserverUrl', 'elementWebUrl']) {
+  for (const key of ['homeserverUrl', 'elementWebUrl', 'notifications']) {
     if (params.has(key)) applicationConfig[key] = params.get(key);
   }
   const rawMinLength = params.get('searchMinLength');
@@ -121,7 +144,7 @@ export function readHarnessOptions(search: string): HarnessOptions {
     searchMinLength:
       Number.isInteger(parsedMinLength) && parsedMinLength > 0 ? parsedMinLength : undefined,
     theme: params.get('theme') === 'dark' ? 'dark' : 'light',
-    panel: panel === 'space' || panel === 'share' ? panel : null,
+    panel: panel === 'space' || panel === 'share' || panel === 'header' ? panel : null,
     spaceId: params.get('spaceId') ?? 'storage$ABC-123',
     spaceName: params.get('spaceName') ?? 'Project',
     spaceDriveType: params.get('spaceDriveType') ?? 'project',
@@ -129,6 +152,22 @@ export function readHarnessOptions(search: string): HarnessOptions {
     pickFile: readPickFileResults(params.get('pickFile')),
   };
 }
+
+const harnessFiles = defineComponent({
+  name: 'HarnessFiles',
+  setup: () => () =>
+    h(
+      'div',
+      {class: 'harness-files-placeholder', 'data-testid': 'harness-files'},
+      'Files',
+    ),
+});
+
+const hiddenHeaderState: HeaderUnreadState = {
+  visible: false,
+  total: 0,
+  singleUnreadRoomId: null,
+};
 
 /**
  * Stands for the runtime of OpenCloud Web: mounts a view of the app with what
@@ -147,6 +186,11 @@ export function mountInRuntime(
   closeShare: (result?: ShareResult) => void = () => {},
 ): App {
   const config = parseChatConfig(options.applicationConfig);
+  const gettext = createGettext({
+    defaultLanguage: options.language,
+    translations,
+    silent: true,
+  });
   const redirectUri = new URL('signin-callback.html', window.location.href.split(/[?#]/)[0]).href;
   // The same Graph search as OpenCloud, but against the harness origin. The
   // directory fixture answers these requests; AbortSignal follows the search.
@@ -211,60 +255,163 @@ export function mountInRuntime(
           return result;
         };
 
-  const router = createRouter({
-    history: createWebHashHistory(),
-    routes: [
-      {
-        path: '/:roomId?',
-        name: 'matrix-chat-chat',
-        component: view,
-        props: (route) => ({
-          config,
-          redirectUri,
-          openCloudUrl: window.location.origin,
-          userId: options.userId,
-          ...(options.panel === 'space'
+  function openChat(roomId?: string): void {
+    void router.push({
+      name: 'matrix-chat-chat',
+      params: roomId ? {roomId} : {},
+    });
+  }
+
+  const notificationRuntime =
+    config.ok === true && config.config.notifications
+      ? (() => {
+          const deps = browserDeps();
+          const notifier = createBrowserNotifier({
+            storage: deps.storage,
+            api: createBrowserNotifications(),
+            claims: createNotificationClaims({storage: deps.storage}),
+            windowFocused: () => document.hasFocus(),
+            documentVisible: () => document.visibilityState === 'visible',
+            focusWindow: () => window.focus(),
+            $gettext: gettext.$gettext,
+            open: openChat,
+          });
+          return {deps, notifier};
+        })()
+      : undefined;
+  const notifier = notificationRuntime?.notifier;
+  const headerUnread: HeaderUnread | undefined =
+    options.panel === 'header' && notificationRuntime && config.ok === true
+      ? createHeaderUnread({
+          deps: notificationRuntime.deps,
+          homeserverUrl: config.config.homeserverUrl,
+          ownerId: options.userId,
+          onNews: notificationRuntime.notifier.handleNews,
+        })
+      : undefined;
+
+  // The header is present on files pages too. Start there instead of mounting
+  // ChatView merely because the hash router would otherwise choose its index route.
+  if (options.panel === 'header' && window.location.hash === '') {
+    const url = new URL(window.location.href);
+    url.hash = '/harness-files';
+    window.history.replaceState(window.history.state, '', url.href);
+  }
+
+  const routes: RouteRecordRaw[] = [
+    ...(options.panel === 'header'
+      ? [{path: '/harness-files', name: 'harness-files', component: harnessFiles}]
+      : []),
+    {
+      path: '/:roomId?',
+      name: 'matrix-chat-chat',
+      component: view,
+      props: (route) => ({
+        config,
+        redirectUri,
+        openCloudUrl: window.location.origin,
+        userId: options.userId,
+        notifier,
+        ...(options.panel === 'space'
+          ? {
+              lookupResource,
+              ...(pickFile ? {pickFile} : {}),
+              space: {id: options.spaceId, name: options.spaceName},
+              directory: spaceDirectory,
+            }
+          : options.panel === 'share'
             ? {
+                references: options.references,
+                space:
+                  options.spaceDriveType === 'none'
+                    ? null
+                    : {
+                        id: options.spaceId,
+                        name: options.spaceName,
+                        driveType: options.spaceDriveType,
+                      },
+                close: closeShare,
+              }
+            : {
                 lookupResource,
                 ...(pickFile ? {pickFile} : {}),
-                space: {id: options.spaceId, name: options.spaceName},
-                directory: spaceDirectory,
-              }
-            : options.panel === 'share'
-              ? {
-                  references: options.references,
-                  space:
-                    options.spaceDriveType === 'none'
-                      ? null
-                      : {
-                          id: options.spaceId,
-                          name: options.spaceName,
-                          driveType: options.spaceDriveType,
-                        },
-                  close: closeShare,
-                }
-              : {
-                  lookupResource,
-                  ...(pickFile ? {pickFile} : {}),
-                  roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
-                  searchUsers,
-                  searchMinLength: options.searchMinLength,
-                }),
-        }),
-      },
-    ],
+                ...(headerUnread ? {unread: headerUnread} : {}),
+                roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
+                searchUsers,
+                searchMinLength: options.searchMinLength,
+              }),
+      }),
+    },
+  ];
+  const router = createRouter({
+    history: createWebHashHistory(),
+    routes,
   });
-  const app = createApp(RouterView);
-  app.use(
-    createGettext({
-      defaultLanguage: options.language,
-      translations,
-      silent: true,
-    }),
-  );
+  const root =
+    options.panel === 'header'
+      ? defineComponent({
+          name: 'HarnessHeaderRuntime',
+          setup() {
+            const headerState = useStore(() => headerUnread?.state, hiddenHeaderState);
+            return () =>
+              h('div', {class: 'harness-header-layout'}, [
+                h(
+                  'header',
+                  {
+                    id: 'harness-topbar',
+                    'aria-label': 'Top bar',
+                    'data-testid': 'harness-topbar',
+                  },
+                  [
+                    h(
+                      'a',
+                      {
+                        class: 'harness-topbar-files',
+                        href: '#/harness-files',
+                        'data-testid': 'harness-files-link',
+                      },
+                      'Files',
+                    ),
+                    h(
+                      'div',
+                      {
+                        class: 'harness-topbar-right',
+                        'data-testid': 'harness-topbar-right',
+                      },
+                      [
+                        headerState.value.visible
+                          ? h(HeaderChatIndicator, {
+                              total: headerState.value.total,
+                              singleUnreadRoomId: headerState.value.singleUnreadRoomId,
+                              open: (roomId?: string) => {
+                                void router.push({
+                                  name: 'matrix-chat-chat',
+                                  params: roomId ? {roomId} : {},
+                                });
+                              },
+                            })
+                          : null,
+                      ],
+                    ),
+                  ],
+                ),
+                h(
+                  'div',
+                  {id: 'harness-router-view', 'data-testid': 'harness-router-view'},
+                  [h(RouterView)],
+                ),
+              ]);
+          },
+        })
+      : RouterView;
+  const app = createApp(root);
+  app.use(gettext);
   // The icons are served by the harness (`vite.harness.config.ts`), in OpenCloud by the host.
   app.use(designSystem, {iconUrlPrefix: '/', tokens: {roles: themes[options.theme]}});
   app.use(router);
+  app.onUnmount(() => {
+    headerUnread?.dispose();
+  });
   document.documentElement.lang = options.language;
   app.mount(target);
   return app;

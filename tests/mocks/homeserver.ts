@@ -13,6 +13,14 @@ import {createHash} from 'node:crypto';
  * media. Tests fill it with `addRoom`, `addEvent` and `addInvite`, and inspect
  * the result with `roomState` and `members`.
  *
+ * The sync model follows Tuwunel 2.1.1 where the chat and the notification
+ * poller need it: timeline and state filters are exact type matches, invites
+ * and leaves are incremental, and unread counters are optional deltas rather
+ * than values repeated in every response. A read receipt advances a separate
+ * notification cursor and wakes long polls. `readElsewhere` models another
+ * client without adding a request to the log; `openSyncs` and `maxOpenSyncs`
+ * expose the number of requests currently inside `respond`.
+ *
  * Unit tests use it as `fetch`, the harness answers the requests of the
  * browser with it.
  */
@@ -42,7 +50,10 @@ export type MockHomeserverOptions = {
    * page has no certificate, so its mock accepts `http` on the own machine.
    */
   allowLoopbackHttp?: boolean;
-  /** Longest time in milliseconds a `/sync` without news is held; 30 seconds by default. */
+  /**
+   * Longest time in milliseconds a `/sync` without news is held; 90 seconds by
+   * default. Setting it also disables the five-second minimum for fast tests.
+   */
   syncHoldMs?: number;
   /** Official images enable this Tuwunel feature; false models a build without it. */
   elementHacks?: boolean;
@@ -109,6 +120,8 @@ export type MockRoomInput = {
   events?: MockEventInput[];
   /** Unread notifications the server counts for the user. */
   unread?: number;
+  /** Unread highlights; zero unless a fixture needs a non-zero value. */
+  highlight?: number;
 };
 
 /** Current member state returned by the `members(roomId)` test helper. */
@@ -133,10 +146,23 @@ type MockRoom = {
   /** The first joined sync after accepting an invitation is still due. */
   joinPending: boolean;
   unread: number;
+  highlight: number;
   /** Stream position of the last change of membership, counter or receipts. */
   changedAt: number;
+  /** Position at which this invitation became visible to the user. */
+  inviteAt: number;
+  /** Position of the departure which still has to be sent once. */
+  leaveAt?: number;
+  /** Last position at which the user's notification read cursor advanced. */
+  notificationReadAt?: number;
+  /**
+   * Position of an explicit `setUnread` publication. This test helper is an
+   * intentional exception to the quiet-round gate: it lets a test publish a
+   * counter without inventing a timeline event.
+   */
+  unreadPublishedAt?: number;
   /** Event the user has read up to, with the stream position of the receipt. */
-  readUpTo?: {eventId: string; at: number};
+  readUpTo?: {eventId: string; at: number; receiptType?: 'm.read' | 'm.read.private'};
 };
 
 type Device = {userId: string; deviceId: string; accessToken: string; refreshToken: string};
@@ -171,6 +197,86 @@ function integerOr(value: unknown, fallback: number): number {
 
 function isLoopback(url: URL): boolean {
   return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+}
+
+const eventMatch = (key: string, value: string) => ({kind: 'event_match', key, value});
+const sound = (value = 'default') => ({set_tweak: 'sound', value});
+const highlight = {set_tweak: 'highlight', value: true};
+const pushRule = (
+  ruleId: string,
+  actions: unknown[],
+  conditions: Record<string, unknown>[] = [],
+  enabled = true,
+) => ({rule_id: ruleId, default: true, enabled, actions, conditions});
+
+/** The stable server defaults used by Tuwunel through Ruma's Ruleset::server_default. */
+function defaultPushRules(userId: string, mutedRooms: ReadonlySet<string>) {
+  return {
+    global: {
+      override: [
+        pushRule('.m.rule.master', [], [], false),
+        pushRule('.m.rule.suppress_notices', [], [eventMatch('content.msgtype', 'm.notice')]),
+        pushRule('.m.rule.invite_for_me', ['notify', sound()], [
+          eventMatch('type', 'm.room.member'),
+          eventMatch('content.membership', 'invite'),
+          eventMatch('state_key', userId),
+        ]),
+        pushRule('.m.rule.member_event', [], [eventMatch('type', 'm.room.member')]),
+        pushRule(
+          '.m.rule.is_user_mention',
+          ['notify', sound(), highlight],
+          [
+            {
+              kind: 'event_property_contains',
+              key: 'content.m\\.mentions.user_ids',
+              value: userId,
+            },
+          ],
+        ),
+        pushRule('.m.rule.is_room_mention', ['notify', highlight], [
+          {kind: 'event_property_is', key: 'content.m\\.mentions.room', value: true},
+          {kind: 'sender_notification_permission', key: 'room'},
+        ]),
+        pushRule('.m.rule.tombstone', ['notify', highlight], [
+          eventMatch('type', 'm.room.tombstone'),
+          eventMatch('state_key', ''),
+        ]),
+        pushRule('.m.rule.reaction', [], [eventMatch('type', 'm.reaction')]),
+        pushRule('.m.rule.room.server_acl', [], [
+          eventMatch('type', 'm.room.server_acl'),
+          eventMatch('state_key', ''),
+        ]),
+        pushRule('.m.rule.suppress_edits', [], [
+          {
+            kind: 'event_property_is',
+            key: 'content.m\\.relates_to.rel_type',
+            value: 'm.replace',
+          },
+        ]),
+      ],
+      content: [] as unknown[],
+      room: [...mutedRooms].map((roomId) => ({
+        rule_id: roomId,
+        default: false,
+        enabled: true,
+        actions: ['dont_notify'],
+      })),
+      sender: [] as unknown[],
+      underride: [
+        pushRule('.m.rule.call', ['notify', sound('ring')], [eventMatch('type', 'm.call.invite')]),
+        pushRule('.m.rule.encrypted_room_one_to_one', ['notify', sound()], [
+          {kind: 'room_member_count', is: '2'},
+          eventMatch('type', 'm.room.encrypted'),
+        ]),
+        pushRule('.m.rule.room_one_to_one', ['notify', sound()], [
+          {kind: 'room_member_count', is: '2'},
+          eventMatch('type', 'm.room.message'),
+        ]),
+        pushRule('.m.rule.message', ['notify'], [eventMatch('type', 'm.room.message')]),
+        pushRule('.m.rule.encrypted', ['notify'], [eventMatch('type', 'm.room.encrypted')]),
+      ],
+    },
+  };
 }
 
 export function createMockHomeserver(options: MockHomeserverOptions) {
@@ -209,9 +315,14 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   let stream = 0;
   /** Requests to `/sync` that wait for something new. */
   const waiting = new Set<() => void>();
+  /** Requests currently inside `respond`, and their high-water mark. */
+  let openSyncs = 0;
+  let maxOpenSyncs = 0;
   let eventCounter = 0;
   let clock = 1_750_000_000_000;
   const filters: Array<Record<string, unknown>> = [];
+  /** Rooms with a user-defined muting rule in the global push rules. */
+  const mutedRooms = new Set<string>();
   /** Last position at which each device was sent a member, scoped by room. */
   const lazyLoadedMembers = new Map<string, Map<string, number>>();
   /** Media by `server/id`. */
@@ -472,7 +583,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       inviteState: [],
       joinPending: false,
       unread: input.unread ?? 0,
+      highlight: input.highlight ?? 0,
       changedAt: 0,
+      inviteAt: 0,
     };
     rooms.set(room.id, room);
     const creator = input.creator ?? Object.keys(input.members ?? {})[0] ?? userId;
@@ -539,6 +652,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
     for (const event of input.events ?? []) append(room, event);
     room.changedAt = stream;
+    // Joining and the fixture's own events establish the initial read cursor.
+    // The explicit unread fixture value remains authoritative for the first sync.
+    room.notificationReadAt = stream;
     changed();
     return room;
   }
@@ -607,12 +723,6 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         state_key: input.inviter,
         content: {membership: 'join', displayname: input.inviterName ?? input.inviter},
       },
-      {
-        type: 'm.room.member',
-        sender: input.inviter,
-        state_key: userId,
-        content: {membership: 'invite', ...(input.direct ? {is_direct: true} : {})},
-      },
     ];
     if (input.powerLevels !== undefined) {
       inviteState.push({
@@ -638,6 +748,13 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         content: {name: input.name},
       });
     }
+    // Stripped invite state puts the invitee's own membership last.
+    inviteState.push({
+      type: 'm.room.member',
+      sender: input.inviter,
+      state_key: userId,
+      content: {membership: 'invite', ...(input.direct ? {is_direct: true} : {})},
+    });
     const room: MockRoom = {
       id: input.id,
       alias,
@@ -647,7 +764,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       inviteState,
       joinPending: false,
       unread: 0,
+      highlight: 0,
       changedAt: 0,
+      inviteAt: 0,
     };
     rooms.set(room.id, room);
     // Keep the history on the server while an invite sync exposes only the
@@ -657,21 +776,29 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
     for (const event of input.events ?? []) append(room, event);
     room.changedAt = ++stream;
+    room.inviteAt = room.changedAt;
     changed();
   }
 
   /**
    * Adds an event to a room, as if somebody had sent it. A message of another
-   * user counts as unread.
+   * user counts as unread, except for notices under the default push rules.
    */
   function addEvent(roomId: string, input: MockEventInput): MockEvent {
     const room = rooms.get(roomId);
     if (!room) throw new Error(`the mock has no room ${roomId}`);
     const event = append(room, input);
-    if (event.sender !== userId && event.state_key === undefined) {
+    const notice = event.content.msgtype === 'm.notice';
+    if (event.sender === userId) {
+      // Tuwunel stages the sender's own read with the event: no new notification
+      // and an explicit reset of counters which were already present.
+      room.notificationReadAt = stream;
+      room.unread = 0;
+      room.highlight = 0;
+    } else if (!notice && event.state_key === undefined) {
       room.unread += 1;
-      room.changedAt = stream;
     }
+    room.changedAt = stream;
     changed();
     return event;
   }
@@ -847,9 +974,19 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     lazy_load_members?: unknown;
     include_redundant_members?: unknown;
   };
+  type EventFilter = LazyLoadFilter & {
+    limit?: unknown;
+    types?: unknown;
+    not_types?: unknown;
+    rooms?: unknown;
+    not_rooms?: unknown;
+  };
   type RoomFilter = LazyLoadFilter & {
-    timeline?: {limit?: unknown} & LazyLoadFilter;
-    state?: LazyLoadFilter;
+    timeline?: EventFilter;
+    state?: EventFilter;
+    rooms?: unknown;
+    not_rooms?: unknown;
+    include_leave?: unknown;
   };
 
   /** The room part of the inline filter or of a filter id a `/sync` names. */
@@ -861,8 +998,29 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   }
 
   /** `/messages` takes a RoomEventFilter directly, without the `room` wrapper. */
-  function messageFilter(filter: string | null): RoomFilter {
-    return filter ? (JSON.parse(filter) as RoomFilter) : {};
+  function messageFilter(filter: string | null): EventFilter {
+    return filter ? (JSON.parse(filter) as EventFilter) : {};
+  }
+
+  function stringList(value: unknown): string[] | undefined {
+    return Array.isArray(value)
+      ? value.filter((entry): entry is string => typeof entry === 'string')
+      : undefined;
+  }
+
+  /** Tuwunel compares event types exactly; a `*` is not a wildcard here. */
+  function eventMatches(event: MockEvent, filter: EventFilter | undefined): boolean {
+    const notTypes = stringList(filter?.not_types);
+    if (notTypes?.includes(event.type)) return false;
+    const types = stringList(filter?.types);
+    return types === undefined || types.includes(event.type);
+  }
+
+  function roomMatches(roomId: string, filter: RoomFilter): boolean {
+    const notRooms = stringList(filter.not_rooms);
+    if (notRooms?.includes(roomId)) return false;
+    const included = stringList(filter.rooms);
+    return included === undefined || included.includes(roomId);
   }
 
   /** Device and room scope of Tuwunel's lazy-loading witness rows. */
@@ -911,7 +1069,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   /** Timeline limit of a `/sync` filter, 10 like a homeserver without one. */
   function timelineLimit(filter: RoomFilter): number {
     const limit = filter.timeline?.limit;
-    return typeof limit === 'number' ? limit : 10;
+    return typeof limit === 'number' && Number.isFinite(limit)
+      ? Math.max(0, Math.min(100, Math.trunc(limit)))
+      : 10;
   }
 
   /** A v3 summary with counts and joined heroes; invited-only peers omit heroes. */
@@ -942,6 +1102,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
 
   function syncResponse(request: MockRequest, params: URLSearchParams): MockResponse {
     const since = params.has('since') ? Number(params.get('since')) : null;
+    const initial = since === null || since === 0;
+    const nextBatch = stream;
     const filter = roomFilter(params.get('filter'));
     const limit = timelineLimit(filter);
     const lazyLoadMembers = filter.state?.lazy_load_members === true;
@@ -957,55 +1119,93 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     const leave: Record<string, unknown> = {};
 
     for (const room of rooms.values()) {
+      if (!roomMatches(room.id, filter)) continue;
       const firstNew = since === null ? 0 : room.streamPositions.findIndex((at) => at > since);
       const hasNew = firstNew !== -1 && room.events.length > 0;
-      if (since !== null && !hasNew && room.changedAt <= since && !room.joinPending) continue;
 
       if (room.membership === 'invite') {
-        invite[room.id] = {invite_state: {events: room.inviteState}};
+        // Invite state is keyed by the invitation, not by later room history.
+        const due = initial
+          ? room.inviteAt <= nextBatch
+          : room.inviteAt > since! && room.inviteAt <= nextBatch;
+        if (due) invite[room.id] = {invite_state: {events: room.inviteState}};
         continue;
       }
       if (room.membership === 'leave') {
-        // Carries the member event that says so; clients take the membership from it.
-        if (since !== null) {
-          leave[room.id] = {
-            timeline: {events: hasNew ? room.events.slice(firstNew) : []},
-            state: {events: []},
-          };
-        }
+        const due = initial
+          ? filter.include_leave === true &&
+            room.leaveAt !== undefined &&
+            room.leaveAt <= nextBatch
+          : room.leaveAt !== undefined && room.leaveAt > since! && room.leaveAt <= nextBatch;
+        if (!due) continue;
+        // A departure is delivered once. As in Tuwunel, a zero limit still
+        // leaves room for the member event which tells the client about it.
+        const leaveLimit = Math.max(1, limit);
+        const from = hasNew
+          ? Math.max(firstNew, room.events.length - leaveLimit)
+          : room.events.length;
+        const rawEvents = hasNew ? room.events.slice(from) : [];
+        leave[room.id] = {
+          timeline: {
+            events: rawEvents.filter((event) => eventMatches(event, filter.timeline)),
+            limited: hasNew && from > firstNew,
+            ...(rawEvents.length > 0 ? {prev_batch: `t${from}`} : {}),
+          },
+          state: {events: []},
+          account_data: {events: []},
+        };
         continue;
       }
 
       const joining = room.joinPending;
       // A fresh join can expose just our own membership event. The token
       // points before it, so /messages supplies the hidden history afterwards.
-      const from = joining
-        ? Math.max(0, room.events.length - 1)
-        : hasNew
-          ? Math.max(firstNew, room.events.length - limit)
-          : room.events.length;
-      const limited = joining ? from > 0 : hasNew && from > firstNew;
-      const timelineEvents = room.events.slice(from);
+      let from: number;
+      let rawTimeline: MockEvent[];
+      let limited: boolean;
+      if (joining) {
+        from = Math.max(0, room.events.length - 1);
+        rawTimeline = room.events.slice(from);
+        limited = from > 0;
+      } else if (hasNew && limit === 0) {
+        // Tuwunel's zero-limit window has no PDUs and is therefore quiet for
+        // notification-count purposes, even though it is marked limited.
+        from = room.events.length;
+        rawTimeline = [];
+        limited = true;
+      } else if (hasNew) {
+        from = Math.max(firstNew, room.events.length - limit);
+        rawTimeline = room.events.slice(from);
+        limited = from > firstNew;
+      } else {
+        from = room.events.length;
+        rawTimeline = [];
+        limited = false;
+      }
+      // The type filter is applied after choosing the window. In particular,
+      // the counter gate below still sees rawTimeline, as Tuwunel does.
+      const timelineEvents = rawTimeline.filter((event) => eventMatches(event, filter.timeline));
+      const hasTimeline = rawTimeline.length > 0 || limited || joining;
       const timeline: Record<string, unknown> = {
         events: timelineEvents,
         limited,
-        // Like real homeservers: always a token, also at the start of the room.
-        prev_batch: `t${from}`,
+        ...(rawTimeline.length > 0 || joining ? {prev_batch: `t${from}`} : {}),
       };
       const ephemeral: unknown[] = [];
-      if (room.readUpTo && (since === null || room.readUpTo.at > since)) {
+      if (room.readUpTo && (initial || room.readUpTo.at > since!)) {
+        const receiptType = room.readUpTo.receiptType ?? 'm.read';
         ephemeral.push({
           type: 'm.receipt',
-          content: {[room.readUpTo.eventId]: {'m.read': {[userId]: {ts: clock}}}},
+          content: {[room.readUpTo.eventId]: {[receiptType]: {[userId]: {ts: clock}}}},
         });
       }
 
-      // Tuwunel witnesses the senders in this timeline (and receipts), not
-      // every member in the room. Initial sync resets this device's rows.
+      // Tuwunel witnesses the senders in the unfiltered timeline (and receipts),
+      // not every member in the room. Initial sync resets this device's rows.
       let witnessed: Set<string> | null = null;
       if (lazyLoadMembers) {
-        if (since === null || since === 0) lazyLoadedMembers.delete(lazyScope(request, room.id));
-        const candidates = new Set(timelineEvents.map((event) => event.sender));
+        if (initial) lazyLoadedMembers.delete(lazyScope(request, room.id));
+        const candidates = new Set(rawTimeline.map((event) => event.sender));
         if (ephemeral.length > 0) candidates.add(userId);
         witnessed = witnessMembers(
           request,
@@ -1017,13 +1217,30 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       }
       const retainedMembers = witnessed ?? new Set<string>();
       const currentState = stateAt(room);
+      const fullState = initial || limited || joining;
+      const timelineIds = new Set(timelineEvents.map((event) => event.event_id));
 
-      // On a first or limited answer: the state before the timeline.
-      const fullState = since === null || limited || joining;
+      // Legacy state contains the state before a full/limited timeline. On an
+      // incremental round it also contains changed state which the timeline
+      // filter removed, so a message-only timeline does not hide membership or
+      // name changes from the notification poller.
       const stateEvents = new Map<string, MockEvent>();
       if (!stateAfterField && fullState) {
         for (const event of room.events.slice(0, from)) {
           if (isState(event)) stateEvents.set(stateKey(event.type, event.state_key), event);
+        }
+        for (const event of rawTimeline) {
+          if (!isState(event) || timelineIds.has(event.event_id)) continue;
+          const key = stateKey(event.type, event.state_key);
+          const current = currentState.get(key);
+          if (current) stateEvents.set(key, current);
+        }
+      } else if (!stateAfterField && hasNew) {
+        const previousState = stateAt(room, since);
+        for (const [key, event] of currentState) {
+          if (previousState.get(key) !== event && !timelineIds.has(event.event_id)) {
+            stateEvents.set(key, event);
+          }
         }
       }
 
@@ -1057,24 +1274,63 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
           const event = currentState.get(key);
           if (event && !visible.has(key)) visible.set(key, event);
         }
-        return [...visible.values()];
+        return [...visible.values()].filter((event) => eventMatches(event, filter.state));
       };
       const visibleStateAfter = visibleState(stateAfterEvents, stateAfterField !== null);
+      const visibleStateBefore = visibleState(stateEvents, false);
+      const membershipChanged = [
+        ...rawTimeline,
+        ...stateEvents.values(),
+        ...stateAfterEvents.values(),
+      ].some((event) => event.type === 'm.room.member');
+      const includeSummary = fullState || membershipChanged;
+
+      // Counts are a delta. A busy window is judged before type filtering.
+      // This fixture treats an initial non-zero-limit answer as a full snapshot
+      // (including zeroes), while an initial zero-limit answer stays quiet.
+      // Zeroes otherwise need a newer read cursor or an explicit setUnread.
+      const readAfterSince =
+        room.notificationReadAt !== undefined && room.notificationReadAt > (since ?? 0);
+      const readInWindow =
+        since !== null && readAfterSince && room.notificationReadAt! <= nextBatch;
+      const published =
+        room.unreadPublishedAt !== undefined &&
+        (initial || room.unreadPublishedAt > (since ?? 0)) &&
+        room.unreadPublishedAt <= nextBatch;
+      const busy = limit > 0 && rawTimeline.length > 0;
+      const sendCounts = published || busy || readInWindow || (initial && limit > 0);
+      const sendZero = published || readAfterSince || (initial && limit > 0);
+      const unread: Record<string, number> = {};
+      if (sendCounts) {
+        if (room.unread !== 0 || sendZero) unread.notification_count = room.unread;
+        if (room.highlight !== 0 || sendZero) unread.highlight_count = room.highlight;
+      }
+
+      const hasUpdate =
+        hasTimeline ||
+        visibleStateBefore.length > 0 ||
+        visibleStateAfter.length > 0 ||
+        ephemeral.length > 0 ||
+        Object.keys(unread).length > 0 ||
+        includeSummary;
+      if (!hasUpdate) continue;
       join[room.id] = {
         timeline,
         ...(stateAfterField
           ? {[stateAfterField]: {events: visibleStateAfter}}
-          : {state: {events: visibleState(stateEvents, false)}}),
+          : {state: {events: visibleStateBefore}}),
         ephemeral: {events: ephemeral},
         account_data: {events: []},
-        unread_notifications: {notification_count: room.unread, highlight_count: 0},
-        summary: roomSummary(room),
+        ...(Object.keys(unread).length > 0 ? {unread_notifications: unread} : {}),
+        ...(includeSummary ? {summary: roomSummary(room)} : {}),
       };
       room.joinPending = false;
     }
 
     const accountDataEvents =
-      directChangedAt !== null && (since === null || directChangedAt > since)
+      directChangedAt !== null &&
+      (initial || directChangedAt > since!) &&
+      directChangedAt <= nextBatch
         ? [
             {
               type: 'm.direct',
@@ -1086,7 +1342,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         : [];
 
     return json(200, {
-      next_batch: String(stream),
+      next_batch: String(nextBatch),
       rooms: {join, invite, leave},
       account_data: {events: accountDataEvents},
       presence: {events: []},
@@ -1135,12 +1391,45 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     });
   }
 
-  function markRead(room: MockRoom, eventId: string | undefined): void {
-    if (eventId) room.readUpTo = {eventId, at: ++stream};
-    else stream += 1;
+  function markRead(
+    room: MockRoom,
+    eventId: string | undefined,
+    receiptType: 'm.read' | 'm.read.private' = 'm.read',
+    force = false,
+  ): void {
+    if (!force && eventId && room.readUpTo) {
+      const previous = room.events.findIndex((event) => event.event_id === room.readUpTo?.eventId);
+      const incoming = room.events.findIndex((event) => event.event_id === eventId);
+      // Tuwunel allocates no new stream position for a receipt which does not
+      // advance. Unknown ids retain the mock's permissive endpoint behavior.
+      if (
+        room.readUpTo.eventId === eventId ||
+        (previous >= 0 && incoming >= 0 && incoming <= previous)
+      ) {
+        return;
+      }
+    }
+    const at = ++stream;
+    if (eventId) {
+      room.readUpTo = {
+        eventId,
+        at,
+        ...(receiptType === 'm.read' ? {} : {receiptType}),
+      };
+    }
+    room.notificationReadAt = at;
     room.unread = 0;
-    room.changedAt = stream;
+    room.highlight = 0;
+    room.changedAt = at;
     changed();
+  }
+
+  /** Marks a room read by another client, without logging a request. */
+  function readElsewhere(roomId: string, eventId?: string): void {
+    const room = roomById(roomId);
+    // The explicit helper always performs the requested reset, even after a
+    // synthetic setUnread which did not add a newer event.
+    markRead(room, eventId ?? room.events.at(-1)?.event_id, 'm.read', true);
   }
 
   function parseBody(request: MockRequest): Record<string, unknown> {
@@ -1406,7 +1695,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
     if (method === 'GET' && rest === '/sync') return syncResponse(request, url.searchParams);
     if (method === 'GET' && rest === '/pushrules/') {
-      return json(200, {global: {override: [], content: [], room: [], sender: [], underride: []}});
+      return json(200, defaultPushRules(userId, mutedRooms));
     }
     if (method === 'GET' && rest === '/capabilities') return json(200, {capabilities: {}});
     if (method === 'POST' && segments[0] === 'user' && segments[2] === 'filter') {
@@ -1431,6 +1720,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         content: {membership: 'join', displayname: userId.slice(1).split(':')[0]},
       });
       room.joinPending = true;
+      room.leaveAt = undefined;
+      room.notificationReadAt = stream;
       room.changedAt = stream;
       changed();
       return json(200, {room_id: room.id});
@@ -1446,6 +1737,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       }
       room.membership = 'leave';
       room.changedAt = ++stream;
+      room.leaveAt = room.changedAt;
       changed();
       return json(200, {});
     }
@@ -1504,7 +1796,10 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         state_key: target,
         content: {membership: 'leave'},
       });
-      if (target === userId) room.membership = 'leave';
+      if (target === userId) {
+        room.membership = 'leave';
+        room.leaveAt = stream;
+      }
       room.changedAt = stream;
       changed();
       return json(200, {});
@@ -1577,16 +1872,32 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         return matrixError(403, 'M_FORBIDDEN', 'Encryption is disabled on this homeserver.');
       }
       const event = append(room, {type: segments[3], content: parseBody(request)}, segments[4]);
+      if (event.sender === userId) {
+        // Tuwunel stages the sender's own read together with the event.
+        room.notificationReadAt = stream;
+        room.unread = 0;
+        room.highlight = 0;
+      }
+      room.changedAt = stream;
       changed();
       return json(200, {event_id: event.event_id});
     }
     if (method === 'POST' && action === 'read_markers') {
       const body = parseBody(request);
-      markRead(room, typeof body['m.read'] === 'string' ? body['m.read'] : undefined);
+      const publicRead = typeof body['m.read'] === 'string' ? body['m.read'] : undefined;
+      const privateRead =
+        typeof body['m.read.private'] === 'string' ? body['m.read.private'] : undefined;
+      if (publicRead !== undefined || privateRead !== undefined) {
+        markRead(
+          room,
+          publicRead ?? privateRead,
+          publicRead === undefined && privateRead !== undefined ? 'm.read.private' : 'm.read',
+        );
+      }
       return json(200, {});
     }
     if (method === 'POST' && action === 'receipt') {
-      markRead(room, segments[4]);
+      markRead(room, segments[4], segments[3] === 'm.read.private' ? 'm.read.private' : 'm.read');
       return json(200, {});
     }
     return null;
@@ -1650,31 +1961,59 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   /**
    * Like `handle`, but a `/sync` that has nothing new waits (long poll): until
    * something happens, until the time the request allows (`timeout`, at most
-   * `syncHoldMs`) has passed, or until `signal` aborts.
+   * `syncHoldMs`) has passed, or until `signal` aborts. Supplying `syncHoldMs`
+   * also disables Tuwunel's five-second minimum so tests can use short polls.
    */
   async function respond(request: MockRequest, signal?: AbortSignal | null): Promise<MockResponse> {
     requests.push(request);
-    const url = new URL(request.url);
-    const isSync = request.method === 'GET' && url.pathname.endsWith('/_matrix/client/v3/sync');
-    const since = url.searchParams.get('since');
-    const timeout = Math.min(
-      Number(url.searchParams.get('timeout') ?? 0),
-      options.syncHoldMs ?? 30_000,
-    );
-    if (isSync && since !== null && Number(since) >= stream && timeout > 0 && !unreachable) {
-      await new Promise<void>((resolve) => {
-        const timer = setTimeout(done, timeout);
-        function done() {
-          clearTimeout(timer);
-          waiting.delete(done);
-          signal?.removeEventListener('abort', done);
-          resolve();
-        }
-        waiting.add(done);
-        signal?.addEventListener('abort', done);
-      });
+    let isSync = false;
+    try {
+      const url = new URL(request.url);
+      isSync = request.method === 'GET' && url.pathname.endsWith('/_matrix/client/v3/sync');
+      if (isSync) {
+        openSyncs += 1;
+        maxOpenSyncs = Math.max(maxOpenSyncs, openSyncs);
+      }
+      if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError');
+      const since = url.searchParams.get('since');
+      const requestedTimeout = Number(url.searchParams.get('timeout') ?? 30_000);
+      const maximum = options.syncHoldMs ?? 90_000;
+      const minimum = options.syncHoldMs === undefined ? 5_000 : 0;
+      const timeout = Math.max(
+        minimum,
+        Math.min(Number.isFinite(requestedTimeout) ? requestedTimeout : 0, maximum),
+      );
+      if (isSync && since !== null && Number(since) >= stream && timeout > 0 && !unreachable) {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false;
+          const timer = setTimeout(done, timeout);
+          const cleanup = () => {
+            clearTimeout(timer);
+            waiting.delete(done);
+            signal?.removeEventListener('abort', abort);
+          };
+          function done() {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            resolve();
+          }
+          function abort() {
+            if (settled) return;
+            settled = true;
+            cleanup();
+            reject(new DOMException('The request was aborted', 'AbortError'));
+          }
+          waiting.add(done);
+          if (signal?.aborted) abort();
+          else signal?.addEventListener('abort', abort, {once: true});
+        });
+      }
+      if (signal?.aborted) throw new DOMException('The request was aborted', 'AbortError');
+      return answer(request);
+    } finally {
+      if (isSync) openSyncs -= 1;
     }
-    return answer(request);
   }
 
   /** The mock as `fetch`. */
@@ -1710,6 +2049,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     addRoom,
     addInvite,
     addEvent,
+    readElsewhere,
     roomState,
     members: memberStates,
     setDirect,
@@ -1724,14 +2064,32 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     addMedia(server: string, id: string, type: string, body: string) {
       media.set(`${server}/${id}`, {type, body});
     },
-    /** Sets the unread counter of a room, as the server would report it. */
+    /**
+     * Adds or removes a room-specific `dont_notify` push rule. Set this before
+     * the client starts, which loads `/pushrules/` before its first sync.
+     */
+    setRoomMuted(roomId: string, muted = true) {
+      roomById(roomId);
+      if (muted) mutedRooms.add(roomId);
+      else mutedRooms.delete(roomId);
+    },
+    /**
+     * Sets and explicitly publishes the unread counter of a room. Unlike a
+     * natural counter-only database change, this test helper is allowed to
+     * wake a quiet sync and includes zero values as well.
+     */
     setUnread(roomId: string, count: number) {
       const room = rooms.get(roomId);
       if (!room) throw new Error(`the mock has no room ${roomId}`);
       room.unread = count;
-      room.changedAt = ++stream;
+      room.unreadPublishedAt = ++stream;
+      room.changedAt = stream;
       changed();
     },
+    /** Number of `/sync` requests currently inside `respond`. */
+    openSyncs: () => openSyncs,
+    /** Highest number of simultaneous `/sync` requests observed so far. */
+    maxOpenSyncs: () => maxOpenSyncs,
     /**
      * Lets every request fail as if there were no network, or ends that. As
      * `fetch` the mock fails by itself; whoever answers requests with `respond`

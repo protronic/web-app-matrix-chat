@@ -11,8 +11,10 @@ Extension um (dort „Step 1“ bis „Step 4“). Der Abgleich der Raum-Mitglie
 geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigenen Dienst gibt es nicht.
 
 Stand: „Step 3“ (Dateien im Chat, Issue #13) ist in der App umgesetzt (Verweise, Karten, „Im Chat
-teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. „Step 4“
-(Benachrichtigungen) ist offen.
+teilen“ und Anhängen im Schreibfeld). „Step 4“ (Benachrichtigungen und Abschluss) ist vollständig
+umgesetzt (Issues #23–#26: Abgleich im Hintergrund ohne SDK, Kopfleiste mit Symbol und Zähler,
+Browser-Benachrichtigungen sowie Abschluss mit Lizenzdatei, Release-Zip und README). Die Abnahme am
+Demo-Stack steht aus (Issue #27).
 
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
@@ -50,10 +52,38 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
 - Build (nach `dist/web`), Typprüfung und Unit-Tests: `pnpm run check`
   (einzeln: `pnpm run build`, `pnpm run check:types`, `pnpm run test`). Der Build prüft sich mit
   `scripts/check-build.mjs` selbst: kein WASM, kein Krypto-Code, matrix-js-sdk nur im eigenen,
-  dynamisch geladenen Chunk `sdk-*.mjs`.
+  dynamisch geladenen Chunk `sdk-*.mjs`. Der Einstiegs-Graph verweist nicht darauf, muss aber die
+  Marken `headerIndicator`, `lazy_load_members` und `/_matrix/client/v3/sync` enthalten (Kopfleiste
+  und Abgleich im Hintergrund statisch geladen). Außerdem prüft er die Lizenzdatei
+  `dist/web/THIRD-PARTY-LICENSES.txt` auf Vollständigkeit und Konsistenz.
+- Release-Zip: `pnpm run release:zip` (Build und `node scripts/release-zip.mjs`); Ausgabe, Prüfung
+  und Aufbau stehen unter „Build und Skripte“.
 - Browser-Test im Harness: `pnpm run test:harness` (Playwright, Chromium aus `HARNESS_CHROMIUM`,
   kein `playwright install`). Der Test startet die Harness-Seite selbst (`pnpm run harness`,
   Port 5325); Ergebnisse von Fehlläufen liegen in `tests/harness/results/`.
+
+## Build und Skripte
+- `third-party-licenses.ts` (Repo-Wurzel) ist in `vite.config.ts` als Vite-Plugin eingehängt. In
+  `generateBundle` ermittelt es aus den Modul-Ids der Chunks unter `node_modules/` die tatsächlich
+  gebündelten npm-Pakete; die nächstgelegene `package.json` liefert `name` und `version`. Es schreibt
+  `dist/web/THIRD-PARTY-LICENSES.txt`: Der Kopf enthält die maschinenlesbare Liste
+  „Bundled packages (N):“ mit `- name@version`, dann folgen je Paket `Package`, `Version`,
+  `License`, `Source` und den Lizenztext.
+  Fehlender Lizenztext bricht den Build ab, fehlendes Feld `license` ergibt `NOASSERTION`. Reine
+  Logik ohne Vite, Unit-Test `tests/unit/third-party-licenses.spec.ts`. Das Krypto-Paket erscheint
+  nicht, weil es nicht gebündelt wird.
+- `scripts/check-build.mjs` prüft zusätzlich die Lizenzdatei: vorhanden und nicht leer, Eintrag
+  `Package: matrix-js-sdk` mit der Version aus `package.json` und Text der Apache License 2.0,
+  jeder Eintrag mit Version, Lizenz, Quelle und nicht leerem Text; die Liste „Bundled packages“
+  muss mit den Einträgen übereinstimmen.
+- `scripts/release-zip.mjs`: `pnpm run release:zip` (= `pnpm run build && node scripts/release-zip.mjs`)
+  schreibt ohne das Systemprogramm `zip` das Archiv
+  `dist/matrix-chat-<version>.zip` mit genau einem obersten Ordner `matrix-chat/`, der den
+  vollständigen Inhalt von `dist/web` enthält (`manifest.json`, Einstiegsdatei,
+  `signin-callback.html`, `THIRD-PARTY-LICENSES.txt`, Chunks). Es liest das Inhaltsverzeichnis
+  wieder ein und prüft es, gibt Pfad, Größe und SHA-256 aus und legt kein Release an.
+- `scripts/zip.mjs`: reiner Zip-Schreiber/-Leser mit `node:zlib`, nur ZIP32; Unit-Test
+  `tests/unit/release-zip.spec.ts`.
 
 ## Aufbau
 - `src/index.ts`: App-Definition (Menüeintrag, Route `/:roomId?`, der gewählte Raum steht in der
@@ -63,10 +93,19 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   `FilePickerModal`; `pickFile` wird als Prop an `ChatView.vue` und `SpaceChatPanel.vue` gereicht.
   Dort wandelt `pickAttachment` die Ressource in eine geprüfte Referenz um; die gebundene Funktion
   geht über `RoomConversation.vue` an `MessageComposer.vue`, ohne Prop gibt es keinen Knopf.
-  `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die
-  Ansicht mit Sitzung und Zuständen; ihre Auswahl startet im persönlichen Space. Texte englisch im
-  Code (`$gettext`), deutsch in `l10n/translations.json`; ein Unit-Test prüft, dass keine
-  Übersetzung fehlt.
+  `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die Ansicht mit Sitzung, Zuständen und
+  Schalter „Benachrichtigungen im Browser“ (nur bei `notifications`, Standard aus, Erlaubnis im
+  Klick); ihre Auswahl startet im persönlichen Space. Texte englisch im Code (`$gettext`,
+  `$ngettext`), deutsch in `l10n/translations.json`; ein Unit-Test erfasst `$gettext`/`$ngettext`
+  in allen verwendeten Schreibweisen und prüft, dass keine Übersetzung fehlt und deutsche
+  Pluralformen als Array mit zwei Einträgen vorliegen.
+- `src/index.ts` registriert außerdem die Erweiterung `customComponent` mit Id
+  `app.matrix-chat.headerIndicator` an `app.runtime.header.right`. `createHeaderUnread` verbindet
+  Sitzung, Abgleich im Hintergrund und Hub; `onNews` reicht die Neuigkeiten durch.
+  `createBrowserNotifier` wird einmal je Browser-Tab verdrahtet. Die optionalen Props `unread` und
+  `notifier` gehen an `ChatView.vue`, `SpaceChatPanel.vue` und `ShareToChat.vue`.
+  `openRoom(roomId)` am Notifier markiert den geöffneten Raum, bis die zurückgegebene Funktion ihn
+  wieder freigibt.
 - `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht,
   `MessageComposer.vue` (Eingabefeld), Zustandshinweis, `NewConversation.vue` (Namenssuche für
   eine neue Direktnachricht) und `FileCard.vue` (Dateikarte im Verlauf mit permanentem Link und
@@ -75,6 +114,8 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   und `router-link`; nichts davon wird importiert (weder Design-System noch vue-router gehören ins
   Bundle, vue-router teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`.
   Nachrichten nur über Text-Interpolation, kein `v-html`.
+- `src/components/HeaderChatIndicator.vue`: Kopfleisten-Symbol mit Zähler und Klick zum Öffnen der
+  Ansicht beziehungsweise – wenn keine Einladung offen ist – des einzigen Raums mit Ungelesenem.
 - `src/components/MessageComposer.vue`: Knopf „Datei aus OpenCloud anhängen“ und Liste der
   ausgewählten Dateien über dem Feld (Name, Entfernen). Die Auswahl ist mehrfach nutzbar, dieselbe
   Datei kommt nicht doppelt in die Liste, und gesendet wird auch ohne Text.
@@ -90,10 +131,14 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
 - `src/components/ShareToChat.vue`: Inhalt des Dialogs „Im Chat teilen“, vom Host per
   `dispatchModal` geöffnet und lazy geladen. Die Erweiterung `action` in `src/index.ts` registriert
   ihn an `global.files.context-actions` und `global.files.batch-actions`.
+- `src/composables/useLiveUnread.ts`: meldet den laufenden Client von Ansicht, Tab und Dialog über
+  `unread` als Live-Quelle; dann ruht der Abgleich im Hintergrund.
+  `src/composables/useChatSession.ts` kennt `onSessionChange` für Sitzungsänderungen im selben Tab.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
   `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
-  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter), `panelHeight.ts` (verfügbare Höhe
-  des Space-Tabs aus Container, Padding und Offset).
+  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter), `headerLabel.ts` (Zählertext der
+  Kopfleiste, über 99 `99+`), `panelHeight.ts` (verfügbare Höhe des Space-Tabs aus Container,
+  Padding und Offset).
   `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
 - `src/space/`: Logik des Space-Raums ohne Vue: `alias.ts` (Alias aus der Space-Id), `members.ts`
   (Mitglieder des Space aus den Berechtigungen, Gruppen aufgelöst), `graphDirectory.ts`
@@ -116,8 +161,12 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   Nachricht übernommen.
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
   hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
-  Referenz. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums, eine
-  Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
+  Referenz. `startChatClient` meldet über `onNotification` neue Live-Nachrichten und Einladungen
+  nach der ersten fertigen Synchronisation; `NotificationCandidate` in `types.ts` beschreibt die
+  SDK-freie Datenform. Gezählt ist, was `getPushActionsForEvent(...).notify` meldet. Ausgenommen
+  sind Nachladen, lokale Echos, Spaces, Bearbeitungen und beim Start offene Einladungen. Für den
+  Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums, eine Momentaufnahme (Mitglieder,
+  Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
   der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts`
   ist der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab,
   `media.ts` lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und
@@ -128,6 +177,40 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   geladen; außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token:
   `authFetch.ts` setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt
   im Build die Verschlüsselung des SDK (`vite.config.ts`).
+- `src/notify/`: Abgleich im Hintergrund ohne Vue und ohne SDK (importiert weder Vue noch
+  matrix-js-sdk noch `src/matrix/sdk.ts`/`client.ts`; ein Unit-Test prüft das). `syncCounts.ts`
+  (`applySync`: Zähler und Einladungen aus einer `/sync`-Antwort, fehlender `notification_count`
+  lässt einen bekannten Zähler unverändert, fehlendes oder ungültiges `next_batch` verwirft die
+  Antwort; beigetretene Spaces zählen nicht, Einladungen zählen alle; Neuigkeiten für
+  Benachrichtigungen; `summarizeCounts`: `total` und `singleUnreadRoomId` (Direktöffnen nur ohne
+  offene Einladungen), `backgroundSync.ts` (`startBackgroundSync`: Long-Polling mit Filter –
+  `room.timeline.limit` muss ≥ 1 sein, sonst liefert Tuwunel keine Zähler –,
+  höchstens ein offener Aufruf, nach sofortigen Erfolgen mindestens 1 s zwischen Anfrage-Starts,
+  wachsender Abstand bei Fehlern, Token über `createAuthorizedFetch`, endgültiger Stopp bei
+  `signed-out`), `unreadHub.ts` (`createUnreadHub`: eine Quelle je Browser-Tab; solange eine
+  Live-Quelle registriert ist, läuft kein Abgleich im Hintergrund; Live-Registrierungen und ihre
+  letzten Meldungen überleben `stop()`/`start()`). `decide.ts` (`candidatesFromNews`: aus den
+  Neuigkeiten von `applySync` Anstiege von `notification_count`, die neuesten fremden
+  `m.room.message` bis zur Höhe des Anstiegs und neue Einladungen; erste Antwort ohne Auslöser;
+  `decideNotification`: eigene/nicht gezählte Ereignisse lösen nichts aus, ebenso wenig Nachrichten
+  des im fokussierten, sichtbaren Tab geöffneten Raums; 120 Zeichen reiner Text,
+  Dateiverweis/Einladung, `tag`, `silent: true`, kein `requireInteraction`), `preference.ts`
+  (Opt-in je Browser unter
+  `matrix-chat:browser-notifications`, Standard aus), `browserNotifications.ts` (Erlaubnis und
+  Anzeige, Schließen beim Klick, unsicherer Kontext als nicht unterstützt), `dedupe.ts` (Web Locks
+  um `matrix-chat:notified`, 50 Einträge für 5 Minuten, ohne Web Locks Best-Effort über denselben
+  Eintrag; zusätzlich `tag`) und `notifier.ts` (`createBrowserNotifier`: Hintergrund-Neuigkeiten
+  und Live-Kandidaten, Klick mit `window.focus()` und Route, `openRoom(roomId)`). Die Konfiguration
+  in `src/config.ts`
+  kennt `notifications` (Standard an; aus nur bei `false` als boolescher Wert oder Zeichenkette;
+  dann auch kein Schalter und keine Browser-Benachrichtigungen).
+  `headerUnread.ts` (`createHeaderUnread`) ist in `src/index.ts` verdrahtet: eine Koordination je
+  Browser-Tab verbindet die gespeicherte Sitzung (`readSession`, Vergleich
+  `ownerId`/`homeserverUrl`) mit Abgleich im Hintergrund und Hub. Sie reagiert auf
+  `storage`-Ereignisse, `sessionChanged()` (gleicher Tab) und `setOwner()`; Token-Erneuerung startet
+  den Abgleich nicht
+  neu, nach `signed-out` gibt es keinen Neustart mit dem abgelehnten Token. Ohne Sitzung gibt es
+  keinen Aufruf am Homeserver, kein Symbol und nie ein Anmeldefenster.
 - `public/`: statische Dateien, landen unverändert in `dist/web`. `signin-callback.html` ist die
   Redirect-URI der Anmeldung (`https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html`);
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
@@ -138,6 +221,13 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   verhält er sich wie Tuwunel 2.1.1: `/sync` liefert im Zustand nur die Mitglieder, die im
   Ausschnitt vorkommen, `/messages` die Mitglieds-Ereignisse der Absender im Feld `state`
   (Option `elementHacks` wie das in offiziellen Images aktive Feature `element_hacks`).
+  `/sync` liefert `unread_notifications` wie Tuwunel nur bei Timeline-Ereignissen oder
+  vorgerücktem Lesezeiger (Felder optional, bei `limit: 0` still), beachtet Timeline-/State-
+  Typfilter und meldet Einladungen inkrementell nur neu. `readElsewhere(roomId, eventId?)` bildet
+  das Lesen in einem anderen Client nach, `openSyncs()`/`maxOpenSyncs()` zählen offene
+  `/sync`-Aufrufe beziehungsweise deren Höchststand. `/pushrules/` liefert Standard-Push-Regeln;
+  `setRoomMuted(roomId, muted?)` setzt vor dem Start eine raumspezifische `dont_notify`-Regel oder
+  entfernt sie. `setUnread` bleibt eine Testhilfe, die einen Zähler auch ohne Ereignis meldet.
   `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die
   Harness-Fixture `directory` nach.
 - `tests/mocks/spaceDirectory.ts`: nachgebildete Graph-Schnittstelle für Berechtigungen, Gruppen
@@ -148,12 +238,17 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
   Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
-  `elementWebUrl`, `user`, `searchMinLength`, `pickFile=<JSON-Array>`), und die Browser-Tests
-  (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in
-  der Konsole). Die Fixture `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung, `files`
-  die DriveItem-Aufrufe der Dateikarten; `runtime.ts` stellt deren zwischengespeicherten Lookup für
-  Ansicht und Tab bereit. Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat
-  teilen“ zeigen; Optionen für den Tab und den Dialog siehe `runtime.ts`. Für den Tab bildet
+  `elementWebUrl`, `user`, `searchMinLength`, `notifications=false`, `pickFile=<JSON-Array>`), und
+  die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`: keine Anfragen an fremde
+  Server, keine Fehler in der Konsole). Die Fixture `directory` beantwortet Graph-Suchen am eigenen
+  Harness-Ursprung, `files` die DriveItem-Aufrufe der Dateikarten; `runtime.ts` stellt deren
+  zwischengespeicherten Lookup für Ansicht und Tab bereit. Die Seite kann auch den Tab, über
+  `?panel=share` den Dialog „Im Chat teilen“ und über `?panel=header` eine nachgebildete Kopfleiste
+  mit Platzhalter-Route `#/harness-files` zeigen; die Ansicht bleibt über die Route erreichbar.
+  Optionen für Tab und Dialog siehe `runtime.ts`. `tests/harness/header.spec.ts` prüft die
+  Kopfleiste. `tests/harness/notificationApi.ts` bildet die Notification API per `addInitScript`
+  samt Erlaubnis, Fokus und Sichtbarkeit nach; `tests/harness/notifications.spec.ts` prüft die
+  Browser-Benachrichtigungen. Für den Tab bildet
   `index.html` den Body der Sidebar aus OpenCloud Web 9.0.0 mit fester Höhe, `overflow: auto`,
   Padding, `.sidebar-panel__body-content` und dem Flex-Wrapper ohne feste Höhe nach.
   `tests/harness/space-layout.spec.ts` prüft daran langen Verlauf, Scrollen und Größenänderungen.

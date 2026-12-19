@@ -6,7 +6,7 @@ const homeserverUrl = 'https://matrix.example.org';
 describe('parseChatConfig', () => {
   describe('valid configuration', () => {
     it('accepts an https address of the homeserver', () => {
-      expect(parseChatConfig({homeserverUrl})).toEqual({ok: true, config: {homeserverUrl}});
+      expect(parseChatConfig({homeserverUrl})).toEqual({ok: true, config: {homeserverUrl, notifications: true}});
     });
 
     it('accepts both addresses', () => {
@@ -14,7 +14,11 @@ describe('parseChatConfig', () => {
         parseChatConfig({homeserverUrl, elementWebUrl: 'https://element.example.org'}),
       ).toEqual({
         ok: true,
-        config: {homeserverUrl, elementWebUrl: 'https://element.example.org'},
+        config: {
+          homeserverUrl,
+          elementWebUrl: 'https://element.example.org',
+          notifications: true,
+        },
       });
     });
 
@@ -29,7 +33,7 @@ describe('parseChatConfig', () => {
     ])('normalizes %j to %j', (given, expected) => {
       expect(parseChatConfig({homeserverUrl: given})).toEqual({
         ok: true,
-        config: {homeserverUrl: expected},
+        config: {homeserverUrl: expected, notifications: true},
       });
     });
 
@@ -40,14 +44,55 @@ describe('parseChatConfig', () => {
     ])('accepts http for the own machine: %j', (given, expected) => {
       expect(parseChatConfig({homeserverUrl: given})).toEqual({
         ok: true,
-        config: {homeserverUrl: expected},
+        config: {homeserverUrl: expected, notifications: true},
       });
     });
 
     it('ignores unknown keys', () => {
       expect(parseChatConfig({homeserverUrl, other: 1})).toEqual({
         ok: true,
-        config: {homeserverUrl},
+        config: {homeserverUrl, notifications: true},
+      });
+    });
+  });
+
+  describe('notifications', () => {
+    it.each([
+      ['false', false, false],
+      ['the string false', 'false', false],
+      ['an uppercase string', 'FALSE', false],
+      ['a string with white space', ' False ', false],
+      ['a missing value', undefined, true],
+      ['true', true, true],
+      ['the string true', 'true', true],
+      ['zero', 0, true],
+      ['the string zero', '0', true],
+      ['no', 'no', true],
+      ['null', null, true],
+      ['an object', {}, true],
+      ['a list', [], true],
+    ])('parses %s', (_name, value, expected) => {
+      const raw = value === undefined ? {homeserverUrl} : {homeserverUrl, notifications: value};
+      expect(parseChatConfig(raw)).toEqual({
+        ok: true,
+        config: {homeserverUrl, notifications: expected},
+      });
+    });
+
+    it('is also read when Element Web is configured', () => {
+      expect(
+        parseChatConfig({
+          homeserverUrl,
+          elementWebUrl: 'https://element.example.org',
+          notifications: 'false',
+        }),
+      ).toEqual({
+        ok: true,
+        config: {
+          homeserverUrl,
+          elementWebUrl: 'https://element.example.org',
+          notifications: false,
+        },
       });
     });
   });
@@ -105,7 +150,7 @@ describe('parseChatConfig', () => {
       ['is null', {homeserverUrl, elementWebUrl: null}],
       ['is empty', {homeserverUrl, elementWebUrl: ''}],
     ])('has no link and no problem when it %s', (_name, raw) => {
-      expect(parseChatConfig(raw)).toEqual({ok: true, config: {homeserverUrl}});
+      expect(parseChatConfig(raw)).toEqual({ok: true, config: {homeserverUrl, notifications: true}});
     });
 
     it.each([
@@ -117,7 +162,7 @@ describe('parseChatConfig', () => {
     ])('keeps the app usable without the link when it is %s', (_name, elementWebUrl) => {
       expect(parseChatConfig({homeserverUrl, elementWebUrl})).toEqual({
         ok: true,
-        config: {homeserverUrl},
+        config: {homeserverUrl, notifications: true},
         elementWebUrlProblem: 'invalid',
       });
     });
