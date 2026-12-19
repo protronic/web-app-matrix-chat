@@ -18,6 +18,7 @@ import {useGettext} from 'vue3-gettext';
 import {chatRouteName} from '../app';
 import type {ChatSession} from '../auth/session';
 import {useChatSession} from '../composables/useChatSession';
+import {useLiveUnread} from '../composables/useLiveUnread';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
 import type {FileReference} from '../files/reference';
@@ -29,6 +30,7 @@ import {
 } from '../files/share';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
+import type {UnreadLink} from '../notify/headerUnread';
 import ChatNotice from './ChatNotice.vue';
 
 const props = withDefaults(
@@ -44,6 +46,8 @@ const props = withDefaults(
     openCloudUrl: string;
     /** Closes the dialog; with a result after everything was sent. */
     close: (result?: ShareResult) => void;
+    /** Tab-wide unread source, supplied by the host when notifications are enabled. */
+    unread?: UnreadLink;
   }>(),
   {modal: () => ({id: '', title: ''})},
 );
@@ -62,7 +66,9 @@ const {
   config: () => props.config,
   userId: () => props.userId,
   redirectUri: () => props.redirectUri,
+  onSessionChange: () => props.unread?.sessionChanged(),
 });
+const liveUnread = useLiveUnread(() => props.unread);
 
 const chatClient = shallowRef<ChatClient | null>(null);
 const share = shallowRef<Share | null>(null);
@@ -127,7 +133,7 @@ const shareFailureText = computed(() => {
 function stopChat() {
   share.value?.stop();
   share.value = null;
-  chatClient.value?.stop();
+  liveUnread.stop(chatClient.value);
   chatClient.value = null;
   pendingTarget = null;
 }
@@ -138,19 +144,21 @@ function startChat(current: ChatSession) {
   stopChat();
   text.value = '';
   filterQuery.value = '';
-  const client = startChatClient({
-    homeserverUrl: current.homeserverUrl,
-    openCloudUrl: props.openCloudUrl,
-    userId: current.userId,
-    deviceId: current.deviceId,
-    accessToken: tokenSource.accessToken,
-    fetch: deps.fetch,
-    emptyRoomName: $gettext('Unnamed room'),
-    onSignedOut() {
-      if (chatClient.value !== client) return;
-      handleSignedOut();
-    },
-  });
+  const client = liveUnread.start(() =>
+    startChatClient({
+      homeserverUrl: current.homeserverUrl,
+      openCloudUrl: props.openCloudUrl,
+      userId: current.userId,
+      deviceId: current.deviceId,
+      accessToken: tokenSource.accessToken,
+      fetch: deps.fetch,
+      emptyRoomName: $gettext('Unnamed room'),
+      onSignedOut() {
+        if (chatClient.value !== client) return;
+        handleSignedOut();
+      },
+    }),
+  );
   chatClient.value = client;
   share.value = createShare({
     client,

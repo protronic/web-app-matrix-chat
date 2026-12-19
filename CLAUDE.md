@@ -12,8 +12,9 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
 
 Stand: „Step 3“ (Dateien im Chat, Issue #13) ist in der App umgesetzt (Verweise, Karten, „Im Chat
 teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. „Step 4“
-(Benachrichtigungen) ist begonnen: Die Logik des Hintergrund-Abgleichs ohne SDK (Issue #23) liegt
-vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
+(Benachrichtigungen) ist begonnen: Hintergrund-Abgleich ohne SDK (Issue #23) und Kopfleiste mit
+Symbol und Zähler (Issue #24) sind umgesetzt, ihre Abnahme am Demo-Stack steht aus.
+Browser-Benachrichtigungen sind offen.
 
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
@@ -51,7 +52,9 @@ vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
 - Build (nach `dist/web`), Typprüfung und Unit-Tests: `pnpm run check`
   (einzeln: `pnpm run build`, `pnpm run check:types`, `pnpm run test`). Der Build prüft sich mit
   `scripts/check-build.mjs` selbst: kein WASM, kein Krypto-Code, matrix-js-sdk nur im eigenen,
-  dynamisch geladenen Chunk `sdk-*.mjs`.
+  dynamisch geladenen Chunk `sdk-*.mjs`. Der Einstiegs-Graph verweist nicht darauf, muss aber die
+  Marken `headerIndicator`, `lazy_load_members` und `/_matrix/client/v3/sync` enthalten (Kopfleiste
+  und Hintergrund-Abgleich statisch geladen).
 - Browser-Test im Harness: `pnpm run test:harness` (Playwright, Chromium aus `HARNESS_CHROMIUM`,
   kein `playwright install`). Der Test startet die Harness-Seite selbst (`pnpm run harness`,
   Port 5325); Ergebnisse von Fehlläufen liegen in `tests/harness/results/`.
@@ -66,8 +69,12 @@ vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
   geht über `RoomConversation.vue` an `MessageComposer.vue`, ohne Prop gibt es keinen Knopf.
   `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die
   Ansicht mit Sitzung und Zuständen; ihre Auswahl startet im persönlichen Space. Texte englisch im
-  Code (`$gettext`), deutsch in `l10n/translations.json`; ein Unit-Test prüft, dass keine
-  Übersetzung fehlt.
+  Code (`$gettext`, `$ngettext`), deutsch in `l10n/translations.json`; ein Unit-Test prüft, dass
+  keine Übersetzung fehlt und deutsche Pluralformen als Array mit zwei Einträgen vorliegen.
+- `src/index.ts` registriert außerdem die Erweiterung `customComponent` mit Id
+  `app.matrix-chat.headerIndicator` an `app.runtime.header.right`. `createHeaderUnread` verbindet
+  Sitzung, Hintergrund-Abgleich und Hub; die optionale Prop `unread` geht an `ChatView.vue`,
+  `SpaceChatPanel.vue` und `ShareToChat.vue`.
 - `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht,
   `MessageComposer.vue` (Eingabefeld), Zustandshinweis, `NewConversation.vue` (Namenssuche für
   eine neue Direktnachricht) und `FileCard.vue` (Dateikarte im Verlauf mit permanentem Link und
@@ -76,6 +83,8 @@ vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
   und `router-link`; nichts davon wird importiert (weder Design-System noch vue-router gehören ins
   Bundle, vue-router teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`.
   Nachrichten nur über Text-Interpolation, kein `v-html`.
+- `src/components/HeaderChatIndicator.vue`: Kopfleisten-Symbol mit Zähler und Klick zum Öffnen der
+  Ansicht beziehungsweise des einzigen Raums mit Ungelesenem.
 - `src/components/MessageComposer.vue`: Knopf „Datei aus OpenCloud anhängen“ und Liste der
   ausgewählten Dateien über dem Feld (Name, Entfernen). Die Auswahl ist mehrfach nutzbar, dieselbe
   Datei kommt nicht doppelt in die Liste, und gesendet wird auch ohne Text.
@@ -91,10 +100,14 @@ vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
 - `src/components/ShareToChat.vue`: Inhalt des Dialogs „Im Chat teilen“, vom Host per
   `dispatchModal` geöffnet und lazy geladen. Die Erweiterung `action` in `src/index.ts` registriert
   ihn an `global.files.context-actions` und `global.files.batch-actions`.
+- `src/composables/useLiveUnread.ts`: meldet den laufenden Client von Ansicht, Tab und Dialog über
+  `unread` als Live-Quelle; dann ruht der Hintergrund-Abgleich. `src/composables/useChatSession.ts`
+  kennt `onSessionChange` für Sitzungsänderungen im selben Tab.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
   `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
-  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter), `panelHeight.ts` (verfügbare Höhe
-  des Space-Tabs aus Container, Padding und Offset).
+  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter), `headerLabel.ts` (Zählertext der
+  Kopfleiste, über 99 `99+`), `panelHeight.ts` (verfügbare Höhe des Space-Tabs aus Container,
+  Padding und Offset).
   `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
 - `src/space/`: Logik des Space-Raums ohne Vue: `alias.ts` (Alias aus der Space-Id), `members.ts`
   (Mitglieder des Space aus den Berechtigungen, Gruppen aufgelöst), `graphDirectory.ts`
@@ -141,7 +154,12 @@ vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
   Live-Quelle registriert ist, läuft kein Hintergrund-Abgleich; Live-Registrierungen und ihre
   letzten Meldungen überleben `stop()`/`start()`). Die Konfiguration in `src/config.ts` kennt
   `notifications` (Standard an; aus nur bei `false` als boolescher Wert oder Zeichenkette).
-  Noch nicht in `src/index.ts` verdrahtet (folgt mit der Kopfleiste).
+  `headerUnread.ts` (`createHeaderUnread`) ist in `src/index.ts` verdrahtet: eine Koordination je
+  Browser-Tab verbindet die gespeicherte Sitzung (`readSession`, Vergleich
+  `ownerId`/`homeserverUrl`) mit Hintergrund-Abgleich und Hub. Sie reagiert auf `storage`-Ereignisse,
+  `sessionChanged()` (gleicher Tab) und `setOwner()`; Token-Erneuerung startet nicht neu, nach
+  `signed-out` gibt es keinen Neustart mit derselben Sitzung. Ohne Sitzung gibt es keinen Aufruf am
+  Homeserver, kein Symbol und nie ein Anmeldefenster.
 - `public/`: statische Dateien, landen unverändert in `dist/web`. `signin-callback.html` ist die
   Redirect-URI der Anmeldung (`https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html`);
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
@@ -168,12 +186,15 @@ vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
   Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
-  `elementWebUrl`, `user`, `searchMinLength`, `pickFile=<JSON-Array>`), und die Browser-Tests
-  (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`: keine Anfragen an fremde Server, keine Fehler in
-  der Konsole). Die Fixture `directory` beantwortet Graph-Suchen am eigenen Harness-Ursprung, `files`
-  die DriveItem-Aufrufe der Dateikarten; `runtime.ts` stellt deren zwischengespeicherten Lookup für
-  Ansicht und Tab bereit. Die Seite kann auch den Tab sowie über `?panel=share` den Dialog „Im Chat
-  teilen“ zeigen; Optionen für den Tab und den Dialog siehe `runtime.ts`. Für den Tab bildet
+  `elementWebUrl`, `user`, `searchMinLength`, `notifications=false`, `pickFile=<JSON-Array>`), und
+  die Browser-Tests (`*.spec.ts`, gemeinsame Regeln in `fixtures.ts`: keine Anfragen an fremde
+  Server, keine Fehler in der Konsole). Die Fixture `directory` beantwortet Graph-Suchen am eigenen
+  Harness-Ursprung, `files` die DriveItem-Aufrufe der Dateikarten; `runtime.ts` stellt deren
+  zwischengespeicherten Lookup für Ansicht und Tab bereit. Die Seite kann auch den Tab, über
+  `?panel=share` den Dialog „Im Chat teilen“ und über `?panel=header` eine nachgebildete Kopfleiste
+  mit Platzhalter-Route `#/harness-files` zeigen; die Ansicht bleibt über die Route erreichbar.
+  Optionen für Tab und Dialog siehe `runtime.ts`. `tests/harness/header.spec.ts` prüft die
+  Kopfleiste. Für den Tab bildet
   `index.html` den Body der Sidebar aus OpenCloud Web 9.0.0 mit fester Höhe, `overflow: auto`,
   Padding, `.sidebar-panel__body-content` und dem Flex-Wrapper ohne feste Höhe nach.
   `tests/harness/space-layout.spec.ts` prüft daran langen Verlauf, Scrollen und Größenänderungen.

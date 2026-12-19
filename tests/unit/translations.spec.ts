@@ -6,29 +6,45 @@ import translations from '../../l10n/translations.json';
 
 const srcDir = fileURLToPath(new URL('../../src', import.meta.url));
 
-/** All message ids passed to `$gettext('…')` in the sources (English, the source language). */
-function messageIds(dir: string): Set<string> {
-  const ids = new Set<string>();
+/** All message ids passed to `$gettext` or `$ngettext` (English, the source language). */
+function messageIds(dir: string): {single: Set<string>; plural: Set<string>} {
+  const single = new Set<string>();
+  const plural = new Set<string>();
   for (const entry of readdirSync(dir, {withFileTypes: true, recursive: true})) {
     if (!entry.isFile() || !/\.(ts|vue)$/.test(entry.name)) continue;
     const source = readFileSync(join(entry.parentPath, entry.name), 'utf8');
-    for (const match of source.matchAll(/\$gettext\(\s*'((?:[^'\\]|\\.)*)'/g)) {
-      ids.add(match[1].replace(/\\'/g, "'"));
+    for (const match of source.matchAll(/\$(n?)gettext\(\s*'((?:[^'\\]|\\.)*)'/g)) {
+      const id = match[2].replace(/\\'/g, "'");
+      (match[1] ? plural : single).add(id);
     }
   }
-  return ids;
+  return {single, plural};
 }
 
 describe('translations', () => {
-  const ids = messageIds(srcDir);
-  const german: Record<string, string> = translations.de;
+  const {single, plural} = messageIds(srcDir);
+  const ids = new Set([...single, ...plural]);
+  const german: Record<string, string | string[]> = translations.de;
 
   it('finds the texts of the interface', () => {
     expect(ids).toContain('Chat');
   });
 
   it('has a German text for every text of the interface', () => {
-    const missing = [...ids].filter((id) => !german[id]);
+    const missing = [...single].filter((id) => {
+      const translation = german[id];
+      return typeof translation !== 'string' || translation.length === 0;
+    });
+    missing.push(
+      ...[...plural].filter((id) => {
+        const translation = german[id];
+        return (
+          !Array.isArray(translation) ||
+          translation.length !== 2 ||
+          translation.some((text) => typeof text !== 'string' || text.length === 0)
+        );
+      }),
+    );
     expect(missing).toEqual([]);
   });
 

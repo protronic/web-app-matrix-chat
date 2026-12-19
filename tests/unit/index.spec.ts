@@ -1,6 +1,7 @@
 import type {
   ActionExtension,
   AppMenuItemExtension,
+  CustomComponentExtension,
   Extension,
   SidebarPanelExtension,
 } from '@opencloud-eu/web-pkg';
@@ -8,6 +9,8 @@ import {beforeEach, describe, expect, it, vi} from 'vitest';
 import {reactive, unref} from 'vue';
 import type {RouteRecordRaw} from 'vue-router';
 import type {ShareResourceLike} from '../../src/files/share';
+import {createStore, type Store} from '../../src/matrix/store';
+import type {HeaderUnreadState} from '../../src/notify/headerUnread';
 import type {SpacePanelItem} from '../../src/ui/spacePanel';
 import type {UserSearchFn} from '../../src/ui/userSearch';
 
@@ -27,7 +30,52 @@ const personalSpace = {
 };
 const file = {id: 'storage$ABC-123!file', name: 'File.txt', type: 'file', isFolder: false};
 const folder = {id: 'storage$ABC-123!folder', name: 'Folder', isFolder: true};
+const alpha = '!alpha:matrix.example.org';
 const filePickerModal = {name: 'FilePickerModal'};
+const headerChatIndicator = {name: 'HeaderChatIndicator'};
+
+type MockHeader = {
+  state: Store<HeaderUnreadState>;
+  registerLive: ReturnType<typeof vi.fn>;
+  sessionChanged: ReturnType<typeof vi.fn>;
+  setOwner: ReturnType<typeof vi.fn>;
+  dispose: ReturnType<typeof vi.fn>;
+};
+const headerInstances: MockHeader[] = [];
+type HeaderOptions = {
+  deps: {fetch: typeof browserFetch};
+  homeserverUrl: string;
+  ownerId?: string;
+};
+const createHeaderUnread = vi.fn((_options: HeaderOptions) => {
+  const instance: MockHeader = {
+    state: createStore<HeaderUnreadState>({
+      visible: false,
+      total: 0,
+      singleUnreadRoomId: null,
+    }),
+    registerLive: vi.fn(() => ({update: vi.fn(), release: vi.fn()})),
+    sessionChanged: vi.fn(),
+    setOwner: vi.fn(),
+    dispose: vi.fn(),
+  };
+  headerInstances.push(instance);
+  return instance;
+});
+const routerPush = vi.fn();
+const browserFetch = vi.fn();
+const browserDeps = vi.fn(() => ({
+  storage: {
+    getItem: vi.fn(() => null),
+    setItem: vi.fn(),
+    removeItem: vi.fn(),
+  },
+  fetch: browserFetch,
+}));
+const followOwner = vi.fn(
+  (_deps: unknown, _ownerId: string | undefined, _previousOwnerId?: string) =>
+    new Promise<void>(() => {}),
+);
 
 const userStore: {user: {id: string} | null} = {user: {id: 'alice'}};
 const listUsers = vi.fn(async (_options?: unknown, _requestOptions?: unknown) => []);
@@ -78,6 +126,12 @@ const removeModal = vi.fn((id: string) => {
 const modalStore = {modals, dispatchModal, removeModal};
 const showMessage = vi.fn((_options: Record<string, unknown>) => ({id: 'message-id'}));
 
+vi.mock('../../src/components/HeaderChatIndicator.vue', () => ({
+  default: headerChatIndicator,
+}));
+vi.mock('../../src/notify/headerUnread', () => ({createHeaderUnread}));
+vi.mock('../../src/auth/browser', () => ({browserDeps}));
+vi.mock('../../src/auth/session', () => ({followOwner}));
 vi.mock('@opencloud-eu/web-pkg', () => ({
   FilePickerModal: filePickerModal,
   createFileRouteOptions,
@@ -88,6 +142,7 @@ vi.mock('@opencloud-eu/web-pkg', () => ({
   useCapabilityStore: () => capabilityStore,
   useConfigStore: () => configStore,
   useModals: () => modalStore,
+  useRouter: () => ({push: routerPush}),
   useSpacesStore: () => spacesStore,
   useMessages: () => ({showMessage}),
 }));
@@ -111,6 +166,13 @@ const viewProps = (routes: unknown, params: Record<string, string> = {}) =>
   )({params});
 
 const setup = () => app.setup({applicationConfig: {}});
+const setupValid = (notifications?: boolean) =>
+  app.setup({
+    applicationConfig: {
+      homeserverUrl: 'https://matrix.example.org',
+      ...(notifications === undefined ? {} : {notifications}),
+    },
+  });
 const extensions = (result: ReturnType<typeof setup>) => unref(result.extensions) as Extension[];
 const menuItems = (result: ReturnType<typeof setup>) =>
   extensions(result).filter((extension) => extension.type === 'appMenuItem') as AppMenuItemExtension[];
@@ -122,6 +184,15 @@ const shareExtension = (result: ReturnType<typeof setup>) =>
   extensions(result).find((extension) => extension.id === 'app.matrix-chat.shareToChat') as
     | ActionExtension
     | undefined;
+const headerExtension = (result: ReturnType<typeof setup>) =>
+  extensions(result).find((extension) => extension.id === 'app.matrix-chat.headerIndicator') as
+    | CustomComponentExtension
+    | undefined;
+const latestHeader = (): MockHeader => {
+  const header = headerInstances.at(-1);
+  if (!header) throw new Error('no header unread instance');
+  return header;
+};
 
 type ModalOptions = {
   title: string;
@@ -147,6 +218,7 @@ type ShareAttrs = {
   userId?: string;
   redirectUri?: string;
   openCloudUrl: string;
+  unread?: unknown;
   close: (result?: {roomId: string; roomName: string; count: number}) => void;
 };
 type MessageOptions = {
@@ -169,6 +241,13 @@ const messageOptions = () =>
   showMessage.mock.calls.at(-1)?.[0] as unknown as MessageOptions | undefined;
 
 beforeEach(() => {
+  headerInstances.splice(0);
+  createHeaderUnread.mockClear();
+  routerPush.mockClear();
+  browserFetch.mockClear();
+  browserDeps.mockClear();
+  followOwner.mockReset();
+  followOwner.mockImplementation(() => new Promise<void>(() => {}));
   userStore.user = {id: 'alice'};
   configStore.options.embed.enabled = false;
   spacesStore.personalSpace = personalSpace;
@@ -218,6 +297,7 @@ describe('app definition', () => {
       openCloudUrl: 'https://cloud.example.org/',
       lookupResource: expect.any(Function),
       pickFile: expect.any(Function),
+      unread: expect.any(Object),
       userId: 'alice',
       roomId: undefined,
       searchUsers: expect.any(Function),
@@ -263,6 +343,97 @@ describe('app definition', () => {
   it('has no extensions without a user', () => {
     userStore.user = null;
     expect(extensions(setup())).toEqual([]);
+  });
+
+  it('does not wire header unread with invalid configuration or disabled notifications', () => {
+    const invalid = setup();
+    expect(headerExtension(invalid)).toBeUndefined();
+
+    const disabled = setupValid(false);
+    expect(headerExtension(disabled)).toBeUndefined();
+    expect(viewProps(disabled.routes).unread).toBeUndefined();
+    const panel = sidebarPanel(disabled)?.panel;
+    expect(panel?.componentAttrs?.({root: project, items: [file]}).unread).toBeUndefined();
+    shareExtension(disabled)?.action.handler?.({space: project, resources: [file]});
+    expect(shareAttrs()?.unread).toBeUndefined();
+
+    expect(createHeaderUnread).not.toHaveBeenCalled();
+    expect(browserFetch).not.toHaveBeenCalled();
+  });
+
+  it('has no header extension without a visible session or without a user', () => {
+    const withoutSession = setupValid();
+    expect(createHeaderUnread).toHaveBeenCalledTimes(1);
+    expect(createHeaderUnread.mock.calls[0][0]).toMatchObject({
+      homeserverUrl: 'https://matrix.example.org',
+      ownerId: 'alice',
+    });
+    expect(headerExtension(withoutSession)).toBeUndefined();
+
+    userStore.user = null;
+    const withoutUser = setupValid();
+    latestHeader().state.set({visible: true, total: 1, singleUnreadRoomId: alpha});
+    expect(extensions(withoutUser)).toEqual([]);
+  });
+
+  it('registers a reactive header indicator and opens the chat with or without a room', () => {
+    const result = setupValid();
+    const header = latestHeader();
+    expect(headerExtension(result)).toBeUndefined();
+
+    header.state.set({visible: true, total: 4, singleUnreadRoomId: alpha});
+    const extension = headerExtension(result);
+    expect(extension).toMatchObject({
+      id: 'app.matrix-chat.headerIndicator',
+      type: 'customComponent',
+      extensionPointIds: ['app.runtime.header.right'],
+      content: headerChatIndicator,
+    });
+    const props = extension?.componentProps?.() as {
+      total: number;
+      singleUnreadRoomId: string | null;
+      open: (roomId?: string) => void;
+    };
+    expect(props).toMatchObject({total: 4, singleUnreadRoomId: alpha});
+
+    props.open(alpha);
+    props.open();
+    expect(routerPush.mock.calls).toEqual([
+      [{name: 'matrix-chat-chat', params: {roomId: alpha}}],
+      [{name: 'matrix-chat-chat', params: {}}],
+    ]);
+
+    header.state.set({visible: true, total: 7, singleUnreadRoomId: null});
+    expect(extension?.componentProps?.()).toMatchObject({total: 7, singleUnreadRoomId: null});
+    header.state.set({visible: false, total: 0, singleUnreadRoomId: null});
+    expect(headerExtension(result)).toBeUndefined();
+  });
+
+  it('updates the header owner after followOwner resolves', async () => {
+    let finish!: () => void;
+    followOwner.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    setupValid();
+    const header = latestHeader();
+    expect(header.setOwner).not.toHaveBeenCalled();
+    expect(header.sessionChanged).not.toHaveBeenCalled();
+
+    finish();
+    await vi.waitFor(() => expect(header.setOwner).toHaveBeenCalledWith('alice'));
+    expect(header.sessionChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('updates the header owner even when followOwner fails', async () => {
+    followOwner.mockRejectedValueOnce(new Error('revocation failed'));
+    setupValid();
+    const header = latestHeader();
+
+    await vi.waitFor(() => expect(header.setOwner).toHaveBeenCalledWith('alice'));
+    expect(header.sessionChanged).toHaveBeenCalledTimes(1);
   });
 
   it('registers the share action at the context and batch action extension points', () => {
@@ -335,6 +506,7 @@ describe('app definition', () => {
       references: [{id: 'storage$ABC-123!from-link', name: 'File.txt', kind: 'file'}],
       space: {id: project.id, name: project.name, driveType: project.driveType},
       config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
+      unread: expect.any(Object),
       userId: 'alice',
       redirectUri: expect.stringMatching(/\/signin-callback\.html$/),
       openCloudUrl: 'https://cloud.example.org/',
@@ -401,6 +573,7 @@ describe('app definition', () => {
       openCloudUrl: 'https://cloud.example.org/',
       lookupResource: expect.any(Function),
       pickFile: expect.any(Function),
+      unread: expect.any(Object),
       userId: 'alice',
       space: {id: project.id, name: project.name},
       directory: expect.any(Object),

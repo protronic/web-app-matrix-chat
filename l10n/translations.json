@@ -1,6 +1,10 @@
 {
   "de": {
     "Chat": "Chat",
+    "Chat, %{count} unread message": [
+      "Chat, %{count} ungelesene Nachricht",
+      "Chat, %{count} ungelesene Nachrichten"
+    ],
     "New conversation": "Neue Unterhaltung",
     "Close": "Schließen",
     "Name or username": "Name oder Benutzername",

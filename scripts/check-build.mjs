@@ -1,6 +1,8 @@
 // Checks the build in dist/web (run by `pnpm run build`):
 // - matrix-js-sdk is in a chunk of its own that is only loaded with `import()`
 //   from lazy chat chunks, never from the initial OpenCloud page;
+// - the header extension and the SDK-free background sync are in the initial
+//   graph, so they also run while no chat view is open;
 // - there is no WebAssembly and no encryption code of the SDK (the rooms are not
 //   encrypted, the server refuses encryption).
 import {readdirSync, readFileSync, statSync} from 'node:fs';
@@ -12,6 +14,9 @@ const dist = fileURLToPath(new URL('../dist/web', import.meta.url));
 const maxOtherChunkBytes = 100_000;
 /** Names only the encryption of the SDK (Rust crypto, WASM bindings) contains. */
 const cryptoMarkers = ['OlmMachine', '__wbg_', 'wasm_bindgen', 'WebAssembly.instantiate'];
+/** String literals which minification preserves in the extension id and background poller. */
+const headerMarker = 'headerIndicator';
+const backgroundSyncMarkers = ['lazy_load_members', '/_matrix/client/v3/sync'];
 
 const files = readdirSync(dist, {recursive: true, withFileTypes: true})
   .filter((entry) => entry.isFile())
@@ -41,9 +46,40 @@ function initialScripts() {
     for (const match of imports) visit(resolve(dirname(file), match[1]));
   };
   visit(resolve(dist, manifest.entrypoint));
+  // Module Federation exposes the application itself with import() from
+  // virtualExposes. OpenCloud loads these chunks to register the app on every page;
+  // they are entrypoints too, unlike the lazy views imported by the app chunk.
+  for (const script of scripts) {
+    if (!/^virtualExposes-[\w-]+\.mjs$/.test(script.base)) continue;
+    const exposes = script.source.matchAll(
+      /\bimport\s*\(\s*[`'"]([^`'"]+\.mjs)[`'"]\s*\)/g,
+    );
+    for (const match of exposes) visit(resolve(dirname(script.file), match[1]));
+  }
   return initial;
 }
 const initial = initialScripts();
+const initialSource = [...initial]
+  .map((file) => scriptsByFile.get(file)?.source ?? '')
+  .join('\n');
+
+if (!initialSource.includes(headerMarker)) {
+  problems.push(
+    `initial chunk graph: missing "${headerMarker}"; ` +
+      'the header extension must be registered statically in src/index.ts',
+  );
+}
+const missingBackgroundMarkers = backgroundSyncMarkers.filter(
+  (marker) => !initialSource.includes(marker),
+);
+if (missingBackgroundMarkers.length > 0) {
+  const missing = missingBackgroundMarkers.map((marker) => `"${marker}"`).join(', ');
+  problems.push(
+    'initial chunk graph: background sync from src/notify/backgroundSync.ts is not ' +
+      `statically loaded (missing ${missing}); ` +
+      'its filter and /sync poller must be reachable without opening a lazy chat view',
+  );
+}
 
 for (const {file, source} of scripts) {
   for (const marker of cryptoMarkers) {
@@ -84,5 +120,7 @@ if (problems.length > 0) {
 const sdk = sdkChunks[0];
 console.log(
   `Build checked: no WebAssembly, no encryption code; matrix-js-sdk in ${name(sdk.file)} ` +
-    `(${statSync(sdk.file).size} bytes), loaded with import() from lazy chat chunks only.`,
+    `(${statSync(sdk.file).size} bytes), loaded with import() from lazy chat chunks only; ` +
+    `initial graph contains ${headerMarker} and background sync ` +
+    `(${backgroundSyncMarkers.join(' + ')}).`,
 );

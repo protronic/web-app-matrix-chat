@@ -25,6 +25,8 @@ export type ChatSessionOptions = {
   config: MaybeRefOrGetter<ChatConfigResult>;
   userId: MaybeRefOrGetter<string | undefined>;
   redirectUri: MaybeRefOrGetter<string | undefined>;
+  /** Called after a same-tab operation could have changed the stored session. */
+  onSessionChange?: () => void;
 };
 
 /** Session and popup sign-in shared by the chat view and the space sidebar panel. */
@@ -71,21 +73,26 @@ export function useChatSession(options: ChatSessionOptions) {
 
   /** Takes over the stored session if it belongs to this user and homeserver, and renews it if needed. */
   async function loadSession() {
-    const userId = toValue(options.userId);
-    if (!userId || !homeserverUrl.value) {
-      session.value = null;
-      return;
-    }
-    const stored = await claimSession(deps, userId, homeserverUrl.value);
-    session.value = stored;
-    if (!stored) return;
     try {
-      await tokenSource.accessToken();
-    } catch (error) {
-      // Not reachable right now: the session stays, the next request tries again.
-      if (authErrorCode(error) !== 'signed-out') return;
-      session.value = null;
-      failure.value = 'signed-out';
+      const userId = toValue(options.userId);
+      if (!userId || !homeserverUrl.value) {
+        session.value = null;
+        return;
+      }
+      const stored = await claimSession(deps, userId, homeserverUrl.value);
+      session.value = stored;
+      if (!stored) return;
+      try {
+        await tokenSource.accessToken();
+      } catch (error) {
+        // Not reachable right now: the session stays, the next request tries again.
+        if (authErrorCode(error) !== 'signed-out') return;
+        session.value = null;
+        failure.value = 'signed-out';
+      }
+    } finally {
+      // Claiming can revoke another owner's session and renewal can end this one.
+      options.onSessionChange?.();
     }
   }
 
@@ -111,6 +118,7 @@ export function useChatSession(options: ChatSessionOptions) {
         popup,
         target: window,
       });
+      options.onSessionChange?.();
     } catch (error) {
       failure.value = authErrorCode(error);
     } finally {
@@ -121,13 +129,17 @@ export function useChatSession(options: ChatSessionOptions) {
   async function onSignOut() {
     session.value = null;
     failure.value = null;
-    await discardSession(deps);
+    // discardSession removes the stored session synchronously before its first await.
+    const discarding = discardSession(deps);
+    options.onSessionChange?.();
+    await discarding;
   }
 
   /** Marks the current session as ended; the owner of the client checks its identity first. */
   function handleSignedOut() {
     session.value = null;
     failure.value = 'signed-out';
+    options.onSessionChange?.();
   }
 
   /** Another tab signed in or out. */

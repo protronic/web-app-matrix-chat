@@ -4,8 +4,8 @@ OpenCloud-Web-Extension (App-Id `matrix-chat`), die einen Matrix-Chat in OpenClo
 Benutzer melden sich mit ihrem OpenCloud-Konto an, ohne ein Passwort einzugeben.
 
 **Stand:** Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben, Direktnachrichten per Namenssuche,
-Chat-Tab für Projekt-Spaces und Dateiverweise. Benachrichtigungen folgen in einer späteren Phase,
-siehe [Grenzen](#grenzen).
+Chat-Tab für Projekt-Spaces, Dateiverweise und Symbol mit Zähler in der Kopfleiste.
+Browser-Benachrichtigungen folgen in einer späteren Phase, siehe [Grenzen](#grenzen).
 
 - Homeserver, Element Web und der Keycloak-Client kommen aus
   [protronic/opencloud-compose](https://github.com/protronic/opencloud-compose) (Verzeichnis
@@ -19,6 +19,11 @@ siehe [Grenzen](#grenzen).
 - **Menüeintrag „Chat“** im App-Menü von OpenCloud für angemeldete Benutzer. Die Ansicht liegt
   unter `/matrix-chat`, der gewählte Raum steht in der Adresse (`/matrix-chat/<Raum-Id>`), sodass
   Neuladen und „Zurück“ ihn behalten.
+- **Symbol „Chat“ in der Kopfleiste:** Bei angemeldetem Benutzer, gültiger Konfiguration,
+  aktivierter Option `notifications` und vorhandener Chat-Sitzung erscheint es rechts in der
+  Kopfleiste, auch außerhalb der Chat-Ansicht. Der Zähler summiert die Benachrichtigungen der Räume
+  und die Einladungen und zeigt über 99 „99+“; ohne Ungelesenes erscheint keine Zahl. Ein Klick
+  öffnet die Ansicht, bei genau einem Raum mit Ungelesenem diesen Raum.
 - **Tab „Chat“ für Projekt-Spaces** in der Seitenleiste von OpenCloud: Er erscheint für eine
   einzelne ausgewählte Ressource in einem Projekt-Space (Space, Ordner oder Datei), nicht in
   persönlichen Spaces und nicht bei Freigaben. Er zeigt den Raum des Space mit Verlauf und
@@ -115,7 +120,7 @@ matrix-chat:
     homeserverUrl: https://matrix.example.org
     # Optional: Adresse von Element Web für die Links „Element öffnen“
     elementWebUrl: https://chat.example.org
-    # Optional: Benachrichtigungen (Standard: an); false schaltet sie ab
+    # Optional: Abgleich und Anzeige in der Kopfleiste (Standard: an); false schaltet beides ab
     notifications: true
 ```
 
@@ -123,7 +128,7 @@ matrix-chat:
 | --------------- | ------- | ----------------------------------------------------------------------------------------------------- |
 | `homeserverUrl` | ja      | Basisadresse des Homeservers. Von dort lädt die App die Endpunkte der Anmeldung (`auth_metadata`).    |
 | `elementWebUrl` | nein    | Basisadresse von Element Web. Ohne sie zeigt die App keine Links nach Element.                         |
-| `notifications` | nein    | Benachrichtigungen (Standard: an). `false` schaltet den Hintergrund-Abgleich, die Anzeige in der Kopfleiste und Browser-Benachrichtigungen ab. |
+| `notifications` | nein    | Hintergrund-Abgleich und Anzeige in der Kopfleiste (Standard: an). `false` schaltet beides ab. |
 
 Regeln für beide Adressen (`src/config.ts`):
 
@@ -209,8 +214,9 @@ sich die App dort selbst (ohne Secret).
   Teilens und für alle Mitglieder des Raums lesbar, auch für Mitglieder ohne Zugriff auf die Datei.
 - **Andere Nachrichtenarten:** Bilder, native Matrix-Dateianhänge, Audio, Video, Standorte, Sticker
   und Umfragen erscheinen weiterhin als einzeiliger Hinweis („wird hier nicht angezeigt“).
-- **Keine Benachrichtigungen** außerhalb der Ansicht; den Ungelesen-Zähler gibt es nur in der
-  Raumliste.
+- **Keine Browser-Benachrichtigungen.** Bei aktiviertem `notifications` gibt es das Symbol mit
+  Zähler in der Kopfleiste, solange OpenCloud in einem Browser-Tab offen ist und eine Chat-Sitzung
+  besteht – auch außerhalb der Chat-Ansicht. Browser-Benachrichtigungen gibt es noch nicht.
 - **Keine Räume für Freigaben oder persönliche Spaces.**
 - **Verlassen des Space:** Wer den Space verlässt, bleibt im Raum, bis ein Moderator den Tab
   öffnet.
@@ -290,7 +296,10 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
 - `runtime.ts` bildet die Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des
   Themes, Router mit der Route im Fragment.
 - Optionen in der Query der Seite: `lang`, `theme=dark`, `homeserverUrl`, `elementWebUrl`, `user`,
-  `searchMinLength`. Weitere Optionen für den Tab und den Dialog „Im Chat teilen“ siehe `runtime.ts`.
+  `searchMinLength`, `notifications=false`, `panel=header`. Die Option `panel=header` zeigt eine
+  nachgebildete Kopfleiste mit Platzhalter-Route `#/harness-files`; die Chat-Ansicht bleibt über
+  ihre Route erreichbar. Weitere Optionen für den Tab und den Dialog „Im Chat teilen“ siehe
+  `runtime.ts`.
   `pickFile=<JSON-Array>` bildet die Dateiauswahl nach: Objekte liefern nacheinander Ressourcen,
   `null` bricht ab und `"error"` lässt die Auswahl fehlschlagen; die Aufrufe stehen in
   `window.__harnessPickFileCalls`. Ohne die Option gibt es keinen Knopf.
@@ -309,8 +318,9 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
   Tab bildet `index.html` den scrollenden Sidebar-Body von OpenCloud Web 9.0.0 mit fester Höhe,
   Padding und den Flex-Wrappern ohne feste Höhe nach. `tests/harness/space-layout.spec.ts` prüft
   dadurch auch langen Verlauf, asynchrone Dateikarten, neue Nachrichten und Größenänderungen. Die
-  übrigen Browser-Tests in `tests/harness/` prüfen Dateikarten und das Teilen; das Anhängen im
-  Schreibfeld prüft `tests/harness/attach.spec.ts`.
+  Kopfleiste prüft `tests/harness/header.spec.ts`. Die übrigen Browser-Tests in `tests/harness/`
+  prüfen Dateikarten und das Teilen; das Anhängen im Schreibfeld prüft
+  `tests/harness/attach.spec.ts`.
 - Gemeinsame Regeln aller Browser-Tests (`fixtures.ts`): keine Anfragen an fremde Server, keine
   Fehler in der Konsole.
 
@@ -414,6 +424,16 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Die Raumliste enthält in der deutschen Oberfläche keine englischen Raumnamen; Räume ohne
       eigene Namen verwenden ihre Mitglieder oder „Raum ohne Namen“, auch nach dem Neuladen. Der
       Hinweis auf ein Gegenüber ohne Konto bleibt ebenfalls erhalten.
+
+**Kopfleiste und Hintergrund-Abgleich**
+
+- [ ] Platz und Aussehen des Symbols in der echten Kopfleiste stimmen im hellen und dunklen Thema
+      sowie in schmalen Fenstern.
+- [ ] Das Symbol ist in Dateien, Admin-Einstellungen und anderen Apps sichtbar; ohne Chat-Sitzung
+      und bei `notifications: false` erscheint es nicht.
+- [ ] Ein Klick öffnet die Chat-Ansicht; ist genau ein Raum ungelesen, öffnet er diesen direkt.
+- [ ] Die Zahl der offenen Aufrufe am Homeserver wurde bei Hintergrund-Abgleich, geöffneter
+      Chat-Ansicht und mehreren Browser-Tabs geprüft.
 
 **Direktnachrichten**
 

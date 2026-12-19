@@ -11,6 +11,7 @@ import {
 import {useGettext} from 'vue3-gettext';
 import type {ChatSession} from '../auth/session';
 import {useChatSession} from '../composables/useChatSession';
+import {useLiveUnread} from '../composables/useLiveUnread';
 import {usePanelHeight} from '../composables/usePanelHeight';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
@@ -23,6 +24,7 @@ import type {ResourceLookup} from '../files/lookup';
 import type {FileReference} from '../files/reference';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
+import type {UnreadLink} from '../notify/headerUnread';
 import {createSpaceChat, emptySpaceChatState, type SpaceChat} from '../space/spaceChat';
 import type {SpaceDirectory} from '../space/members';
 import {elementRoomUrl} from '../ui/element';
@@ -43,6 +45,8 @@ const props = defineProps<{
   /** Null while the host is not showing a single project-space selection. */
   space: {id: string; name: string} | null;
   directory: SpaceDirectory;
+  /** Tab-wide unread source, supplied by the host when notifications are enabled. */
+  unread?: UnreadLink;
 }>();
 
 const {$gettext} = useGettext();
@@ -65,7 +69,9 @@ const {
   config: () => props.config,
   userId: () => props.userId,
   redirectUri: () => props.redirectUri,
+  onSessionChange: () => props.unread?.sessionChanged(),
 });
+const liveUnread = useLiveUnread(() => props.unread);
 
 const chatClient = shallowRef<ChatClient | null>(null);
 const spaceChat = shallowRef<SpaceChat | null>(null);
@@ -82,7 +88,7 @@ const panelStyle = computed(() =>
 function stopSpaceChat() {
   spaceChat.value?.stop();
   spaceChat.value = null;
-  chatClient.value?.stop();
+  liveUnread.stop(chatClient.value);
   chatClient.value = null;
 }
 
@@ -92,19 +98,21 @@ function startSpaceChat(current: ChatSession) {
   if (!props.space) return;
   const space = {...props.space};
   const directory = props.directory;
-  const client = startChatClient({
-    homeserverUrl: current.homeserverUrl,
-    openCloudUrl: props.openCloudUrl,
-    userId: current.userId,
-    deviceId: current.deviceId,
-    accessToken: tokenSource.accessToken,
-    fetch: deps.fetch,
-    emptyRoomName: $gettext('Unnamed room'),
-    onSignedOut() {
-      if (chatClient.value !== client) return;
-      handleSignedOut();
-    },
-  });
+  const client = liveUnread.start(() =>
+    startChatClient({
+      homeserverUrl: current.homeserverUrl,
+      openCloudUrl: props.openCloudUrl,
+      userId: current.userId,
+      deviceId: current.deviceId,
+      accessToken: tokenSource.accessToken,
+      fetch: deps.fetch,
+      emptyRoomName: $gettext('Unnamed room'),
+      onSignedOut() {
+        if (chatClient.value !== client) return;
+        handleSignedOut();
+      },
+    }),
+  );
   chatClient.value = client;
   spaceChat.value = createSpaceChat({
     client,

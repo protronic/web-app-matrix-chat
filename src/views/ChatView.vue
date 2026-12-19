@@ -18,6 +18,7 @@ import NewConversation from '../components/NewConversation.vue';
 import RoomConversation from '../components/RoomConversation.vue';
 import RoomList, {type InviteStatus} from '../components/RoomList.vue';
 import {useChatSession} from '../composables/useChatSession';
+import {useLiveUnread} from '../composables/useLiveUnread';
 import {useStore} from '../composables/useStore';
 import type {ChatConfigResult} from '../config';
 import {
@@ -29,6 +30,7 @@ import type {ResourceLookup} from '../files/lookup';
 import type {FileReference} from '../files/reference';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
+import type {UnreadLink} from '../notify/headerUnread';
 import {elementHomeUrl, elementRoomUrl} from '../ui/element';
 import type {UserSearchFn} from '../ui/userSearch';
 
@@ -51,6 +53,8 @@ const props = defineProps<{
   searchUsers?: UserSearchFn;
   /** Minimum query length from the sharing capabilities of OpenCloud. */
   searchMinLength?: number;
+  /** Tab-wide unread source, supplied by the host when notifications are enabled. */
+  unread?: UnreadLink;
 }>();
 
 const {$gettext} = useGettext();
@@ -73,7 +77,9 @@ const {
   config: () => props.config,
   userId: () => props.userId,
   redirectUri: () => props.redirectUri,
+  onSessionChange: () => props.unread?.sessionChanged(),
 });
+const liveUnread = useLiveUnread(() => props.unread);
 
 /** Base address of Element Web; without it nothing points there. */
 const elementWebUrl = computed(() =>
@@ -88,7 +94,7 @@ const loadedOnce = ref(false);
 const inviteStatus = reactive<Record<string, InviteStatus | undefined>>({});
 
 function stopChat() {
-  chatClient.value?.stop();
+  liveUnread.stop(chatClient.value);
   chatClient.value = null;
   loadedOnce.value = false;
   for (const roomId of Object.keys(inviteStatus)) delete inviteStatus[roomId];
@@ -97,19 +103,21 @@ function stopChat() {
 /** Starts the client for this session; an earlier one is stopped and its data dropped. */
 function startChat(current: ChatSession) {
   stopChat();
-  const client = startChatClient({
-    homeserverUrl: current.homeserverUrl,
-    openCloudUrl: props.openCloudUrl,
-    userId: current.userId,
-    deviceId: current.deviceId,
-    accessToken: tokenSource.accessToken,
-    fetch: deps.fetch,
-    emptyRoomName: $gettext('Unnamed room'),
-    onSignedOut() {
-      if (chatClient.value !== client) return;
-      handleSignedOut();
-    },
-  });
+  const client = liveUnread.start(() =>
+    startChatClient({
+      homeserverUrl: current.homeserverUrl,
+      openCloudUrl: props.openCloudUrl,
+      userId: current.userId,
+      deviceId: current.deviceId,
+      accessToken: tokenSource.accessToken,
+      fetch: deps.fetch,
+      emptyRoomName: $gettext('Unnamed room'),
+      onSignedOut() {
+        if (chatClient.value !== client) return;
+        handleSignedOut();
+      },
+    }),
+  );
   chatClient.value = client;
 }
 

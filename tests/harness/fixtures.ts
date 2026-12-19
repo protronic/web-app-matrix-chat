@@ -1,4 +1,4 @@
-import {test as base, expect, type Page} from '@playwright/test';
+import {test as base, expect, type Page, type Request} from '@playwright/test';
 import {createMockDriveItems, type MockDriveItems} from '../mocks/driveItems';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
 import {createMockSpaceDirectory, type MockSpaceDirectory} from '../mocks/spaceDirectory';
@@ -58,21 +58,64 @@ export const test = base.extend<HarnessFixtures>({
       // A `/sync` without news is held (long poll), but not longer than a test waits.
       syncHoldMs: 2000,
     });
+    // Playwright routes do not expose the browser's abort signal. Forward a failed
+    // sync to the mock so an aborted long poll stops counting as open at once.
+    const syncs = new Map<
+      Request,
+      {controller: AbortController; settled: Promise<void>; settle: () => void}
+    >();
+    const onRequestFailed = (request: Request) => syncs.get(request)?.controller.abort();
+    context.on('requestfailed', onRequestFailed);
     await context.route(`${homeserverUrl}/**`, async (route) => {
       const request = route.request();
-      // `homeserver.setUnreachable(true)`: as without a network.
-      if (homeserver.isUnreachable()) return route.abort('connectionfailed');
-      const response = await homeserver.respond({
-        method: request.method(),
-        url: request.url(),
-        headers: request.headers(),
-        body: request.postData(),
-      });
-      if (homeserver.isUnreachable()) return route.abort('connectionfailed').catch(() => {});
-      // The page may be gone by now (a held `/sync` at the end of a test).
-      await route.fulfill(response).catch(() => {});
+      const controller = new AbortController();
+      const {promise: settled, resolve} = Promise.withResolvers<void>();
+      const pending = {controller, settled, settle: () => resolve()};
+      const isSync = new URL(request.url()).pathname.endsWith('/_matrix/client/v3/sync');
+      if (isSync) syncs.set(request, pending);
+      try {
+        if (isSync) {
+          const replaced = [...syncs.values()].filter((candidate) => candidate !== pending);
+          if (replaced.length > 0) {
+            // A replacement can be emitted before Playwright delivers the old abort.
+            // Wait for that cancellation, but only briefly: a genuinely running old
+            // sync must still overlap and be recorded by the mock's high-water mark.
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([
+              Promise.all(replaced.map((candidate) => candidate.settled)),
+              new Promise<void>((resolveTimeout) => {
+                timer = setTimeout(resolveTimeout, 100);
+              }),
+            ]);
+            if (timer !== undefined) clearTimeout(timer);
+          }
+        }
+        // `homeserver.setUnreachable(true)`: as without a network.
+        if (homeserver.isUnreachable()) return route.abort('connectionfailed');
+        const response = await homeserver.respond(
+          {
+            method: request.method(),
+            url: request.url(),
+            headers: request.headers(),
+            body: request.postData(),
+          },
+          controller.signal,
+        );
+        if (homeserver.isUnreachable()) return route.abort('connectionfailed').catch(() => {});
+        // The page may be gone by now (a held `/sync` at the end of a test).
+        await route.fulfill(response).catch(() => {});
+      } catch (error) {
+        // The browser already cancelled this request; there is nothing to fulfil.
+        if (!controller.signal.aborted) throw error;
+      } finally {
+        if (isSync) {
+          syncs.delete(request);
+          pending.settle();
+        }
+      }
     });
     await use(homeserver);
+    context.off('requestfailed', onRequestFailed);
   },
   // After `externalRequests`: the route added last is asked first. Foreign
   // requests fall through to that rule instead of being hidden by this mock.
