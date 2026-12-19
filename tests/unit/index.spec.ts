@@ -210,7 +210,10 @@ describe('app definition', () => {
     });
     userStore.user = {id: 'alice'};
     expect(viewProps(routes)).toEqual({
-      config: {ok: true, config: {homeserverUrl: 'https://matrix.example.org'}},
+      config: {
+        ok: true,
+        config: {homeserverUrl: 'https://matrix.example.org', notifications: true},
+      },
       redirectUri: expect.stringMatching(/\/signin-callback\.html$/),
       openCloudUrl: 'https://cloud.example.org/',
       lookupResource: expect.any(Function),

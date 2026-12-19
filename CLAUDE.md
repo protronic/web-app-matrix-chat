@@ -12,7 +12,8 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
 
 Stand: „Step 3“ (Dateien im Chat, Issue #13) ist in der App umgesetzt (Verweise, Karten, „Im Chat
 teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. „Step 4“
-(Benachrichtigungen) ist offen.
+(Benachrichtigungen) ist begonnen: Die Logik des Hintergrund-Abgleichs ohne SDK (Issue #23) liegt
+vor, Kopfleiste und Browser-Benachrichtigungen sind offen.
 
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
@@ -128,6 +129,19 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   geladen; außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token:
   `authFetch.ts` setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt
   im Build die Verschlüsselung des SDK (`vite.config.ts`).
+- `src/notify/`: Abgleich im Hintergrund ohne Vue und ohne SDK (importiert weder Vue noch
+  matrix-js-sdk noch `src/matrix/sdk.ts`/`client.ts`; ein Unit-Test prüft das). `syncCounts.ts`
+  (`applySync`: Zähler und Einladungen aus einer `/sync`-Antwort, fehlendes Feld = unverändert,
+  beigetretene Spaces zählen nicht, Einladungen zählen alle; Neuigkeiten für Benachrichtigungen;
+  `summarizeCounts`: `total` und `singleUnreadRoomId`), `backgroundSync.ts` (`startBackgroundSync`:
+  Long-Polling mit Filter – `room.timeline.limit` muss ≥ 1 sein, sonst liefert Tuwunel keine Zähler –,
+  höchstens ein offener Aufruf, nach sofortigen Erfolgen mindestens 1 s zwischen Anfrage-Starts,
+  wachsender Abstand bei Fehlern, Token über `createAuthorizedFetch`, endgültiger Stopp bei
+  `signed-out`), `unreadHub.ts` (`createUnreadHub`: eine Quelle je Browser-Tab; solange eine
+  Live-Quelle registriert ist, läuft kein Hintergrund-Abgleich; Live-Registrierungen und ihre
+  letzten Meldungen überleben `stop()`/`start()`). Die Konfiguration in `src/config.ts` kennt
+  `notifications` (Standard an; aus nur bei `false` als boolescher Wert oder Zeichenkette).
+  Noch nicht in `src/index.ts` verdrahtet (folgt mit der Kopfleiste).
 - `public/`: statische Dateien, landen unverändert in `dist/web`. `signin-callback.html` ist die
   Redirect-URI der Anmeldung (`https://<OpenCloud-Host>/assets/apps/matrix-chat/signin-callback.html`);
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
@@ -138,6 +152,12 @@ teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. �
   verhält er sich wie Tuwunel 2.1.1: `/sync` liefert im Zustand nur die Mitglieder, die im
   Ausschnitt vorkommen, `/messages` die Mitglieds-Ereignisse der Absender im Feld `state`
   (Option `elementHacks` wie das in offiziellen Images aktive Feature `element_hacks`).
+  `/sync` liefert `unread_notifications` wie Tuwunel nur bei Timeline-Ereignissen oder
+  vorgerücktem Lesezeiger (Felder optional, bei `limit: 0` still), beachtet Timeline-/State-
+  Typfilter und meldet Einladungen inkrementell nur neu. `readElsewhere(roomId, eventId?)` bildet
+  das Lesen in einem anderen Client nach, `openSyncs()`/`maxOpenSyncs()` zählen offene
+  `/sync`-Aufrufe beziehungsweise deren Höchststand. `setUnread` bleibt eine Testhilfe, die einen
+  Zähler auch ohne Ereignis meldet.
   `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die
   Harness-Fixture `directory` nach.
 - `tests/mocks/spaceDirectory.ts`: nachgebildete Graph-Schnittstelle für Berechtigungen, Gruppen

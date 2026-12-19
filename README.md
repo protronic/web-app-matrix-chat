@@ -115,12 +115,15 @@ matrix-chat:
     homeserverUrl: https://matrix.example.org
     # Optional: Adresse von Element Web für die Links „Element öffnen“
     elementWebUrl: https://chat.example.org
+    # Optional: Benachrichtigungen (Standard: an); false schaltet sie ab
+    notifications: true
 ```
 
 | Schlüssel       | Pflicht | Bedeutung                                                                                             |
 | --------------- | ------- | ----------------------------------------------------------------------------------------------------- |
 | `homeserverUrl` | ja      | Basisadresse des Homeservers. Von dort lädt die App die Endpunkte der Anmeldung (`auth_metadata`).    |
 | `elementWebUrl` | nein    | Basisadresse von Element Web. Ohne sie zeigt die App keine Links nach Element.                         |
+| `notifications` | nein    | Benachrichtigungen (Standard: an). `false` schaltet den Hintergrund-Abgleich, die Anzeige in der Kopfleiste und Browser-Benachrichtigungen ab. |
 
 Regeln für beide Adressen (`src/config.ts`):
 
