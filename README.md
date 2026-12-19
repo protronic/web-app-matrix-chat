@@ -198,14 +198,21 @@ sich die App dort selbst (ohne Secret).
   Matrix-SDK bekommt sie nicht: Sie werden je Anfrage als `Authorization`-Header eingesetzt.
   Unter `matrix-chat:client` merkt sich die App außerdem ihre Client-Registrierung (kein
   Geheimnis).
+- **Gerät:** Die App speichert die Geräte-ID je Browser, OpenCloud-Benutzer und Homeserver unter
+  `matrix-chat:devices` und verwendet sie bei der nächsten Anmeldung wieder. Sie bleibt beim Löschen
+  der Sitzung (etwa durch „Abmelden“) erhalten und ist ein Bezeichner, kein Geheimnis. In privaten
+  Fenstern oder nach dem Löschen der Browserdaten entsteht weiterhin ein neues Gerät. Geräte mit dem
+  Namen „OpenCloud Chat“ gehören zum Chat in OpenCloud. Element Web zeigt sie als nicht verifiziert,
+  weil die Erweiterung keine Verschlüsselung hat; verifizieren lassen sie sich nicht. Verwaiste
+  Geräte entfernt man in Element Web unter „Einstellungen → Sitzungen“.
 - **Erneuerung:** Ein abgelaufenes Zugriffstoken erneuert die App mit dem Refresh-Token; mehrere
   Tabs stimmen sich dabei ab. Lehnt der Homeserver ab, zeigt die App wieder „Anmelden“.
 - **Benutzerwechsel und Abmeldung:** Die Sitzung gehört zum angemeldeten OpenCloud-Benutzer und
   zum konfigurierten Homeserver. Meldet sich der Benutzer in OpenCloud ab, meldet sich ein anderer
   an oder ändert sich `homeserverUrl`, wird die Sitzung gelöscht und am Homeserver widerrufen
   (das Gerät verschwindet dort). Das geschieht auf jeder Seite von OpenCloud, nicht nur im Chat.
-  „Abmelden“ in der Kopfzeile des Chats beendet nur die Sitzung am Homeserver, nicht die von
-  OpenCloud.
+  „Abmelden“ in der Kopfzeile des Chats beendet nur die Sitzung am Homeserver und entfernt dort das
+  Gerät, nicht die Sitzung von OpenCloud.
 
 ## Grenzen
 
@@ -465,6 +472,11 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Nach dem Abmelden in OpenCloud und der Anmeldung als anderer Benutzer zeigt die App nicht
       die Räume des vorigen Benutzers; das Gerät des vorigen Benutzers ist am Homeserver
       verschwunden.
+- [ ] Nach „Anmelden“, „Abmelden“ und erneuter Anmeldung zeigt
+      `GET /_matrix/client/v3/devices` genau einen Eintrag „OpenCloud Chat“ mit derselben Geräte-ID
+      wie zuvor.
+- [ ] Nach der zweiten Anmeldung kommt in Element Web unter „Nicht verifizierte Geräte“ kein
+      weiterer Eintrag hinzu.
 - [ ] Läuft das Zugriffstoken im Betrieb ab, erneuert die App es, ohne dass der Benutzer etwas
       merkt.
 - [ ] Wird die Sitzung in Element Web entfernt, kehrt die App zu „Anmelden“ zurück.

@@ -1,3 +1,4 @@
+import {rememberedDeviceId} from './deviceId';
 import {AuthError} from './errors';
 import {
   buildAuthorizationUrl,
@@ -10,7 +11,6 @@ import {
 import {
   createCodeChallenge,
   createCodeVerifier,
-  createDeviceId,
   createState,
   type CryptoLike,
 } from './pkce';
@@ -72,7 +72,8 @@ function rememberedClientId(
 
 /**
  * Signs in at the homeserver through the popup and stores the session for the
- * OpenCloud user. Verifier, `state` and device id exist only inside this call.
+ * OpenCloud user. Verifier and `state` exist only inside this call; the device
+ * id is remembered per user and homeserver and reused by later sign-ins.
  * Throws an `AuthError`; the popup is closed in every case.
  */
 export async function signIn(deps: SignInDeps, request: SignInRequest): Promise<ChatSession> {
@@ -101,7 +102,12 @@ export async function signIn(deps: SignInDeps, request: SignInRequest): Promise<
 
     const codeVerifier = createCodeVerifier(crypto);
     const state = createState(crypto);
-    const requestedDeviceId = createDeviceId(crypto);
+    const requestedDeviceId = rememberedDeviceId(
+      storage,
+      crypto,
+      request.ownerId,
+      homeserverUrl,
+    );
     const codeChallenge = await createCodeChallenge(crypto, codeVerifier);
 
     if (popup.closed) throw new AuthError('popup-closed', 'the sign-in window was closed');
@@ -159,7 +165,8 @@ export async function signIn(deps: SignInDeps, request: SignInRequest): Promise<
     return session;
   } catch (error) {
     // The homeserver may have forgotten the client; such a refusal shows up
-    // only inside the popup. Register again on the next attempt.
+    // only inside the popup. Register again on the next attempt. The remembered
+    // device id deliberately stays, including after a failed sign-in.
     try {
       storage.removeItem(clientStorageKey);
     } catch {

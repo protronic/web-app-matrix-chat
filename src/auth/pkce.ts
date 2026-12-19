@@ -28,6 +28,11 @@ export function createState(crypto: CryptoLike): string {
   return randomToken(crypto, 16);
 }
 
+/** Checks the id format used for Matrix devices: ten capital letters. */
+export function isDeviceId(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Z]{10}$/.test(value);
+}
+
 /**
  * Id for the Matrix device of a new session: ten capital letters, like the
  * ids homeservers hand out. It is an identifier, not a secret.

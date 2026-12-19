@@ -22,6 +22,8 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   dort nachschlagen, nicht raten.
 - Homeserver: Tuwunel 2.1.1 mit eingebautem OIDC-Server (neue Matrix-Anmeldung, MSC2965).
   Die Adresse des Homeservers kommt aus der Konfiguration der App, nie fest im Code.
+- Geräte: Ein Browser verwendet je OpenCloud-Benutzer und Homeserver immer dieselbe
+  Matrix-Geräte-Id. Die Id unter `matrix-chat:devices` wird nie zusammen mit der Sitzung gelöscht.
 - Kein iframe und keine stille Anmeldung im iframe **für die Anmeldung am Homeserver**: Die
   Abschlussseite der Anmeldung (`/_tuwunel/oidc/_complete`) darf nicht in einem Frame angezeigt
   werden. Angemeldet wird über ein Popup. Diese Regel betrifft nicht die Dateiauswahl von OpenCloud.
@@ -145,8 +147,10 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   (Graph-Aufrufe über ein injiziertes `GraphGet`), `reconcile.ts` (Abgleich als Funktion aus Soll
   und Ist), `spaceChat.ts` (Ablauf des Tabs: Zustände, Anlegen, Beitritt, Abgleich).
 - `src/auth/`: Anmeldung am Homeserver ohne Vue: `oidc.ts` (Aufrufe am OIDC-Server), `pkce.ts`,
-  `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `session.ts` (Sitzung im `localStorage`,
-  Bindung an den OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
+  `popup.ts` (Antwort des Popups), `login.ts` (Ablauf), `deviceId.ts` (Geräte-Id je `ownerId` und
+  Homeserver unter `matrix-chat:devices`, bei der Anmeldung wiederverwendet; übersteht Abmelden,
+  ungültige Id wird ersetzt), `session.ts` (Sitzung im `localStorage`, Bindung an den
+  OpenCloud-Benutzer, Erneuerung, Widerruf), `browser.ts` (Zugriff auf den Browser).
 - `src/files/`: Reine Logik der Dateireferenzen ohne Vue und ohne SDK: `reference.ts` (Feld
   `io.github.protronic.opencloud.file`, Body, Lesen mit Validierung), `permalink.ts`
   (permanenten Link `<Basisadresse>/f/<Id>` bilden und erkennen, Referenz aus einer Ressource),
