@@ -33,6 +33,7 @@ export type SyncCountsState = {
 
 export type SyncTimelineEvent = {
   event_id: string;
+  type: string;
   sender: string;
   senderName?: string;
   origin_server_ts: number;
@@ -229,6 +230,7 @@ function newsEvents(events: unknown[], names: ReadonlyMap<string, string> | unde
       !event ||
       typeof event.event_id !== 'string' ||
       event.event_id === '' ||
+      typeof event.type !== 'string' ||
       typeof event.sender !== 'string' ||
       event.sender === '' ||
       typeof event.origin_server_ts !== 'number' ||
@@ -241,6 +243,7 @@ function newsEvents(events: unknown[], names: ReadonlyMap<string, string> | unde
     const senderName = names?.get(event.sender);
     result.push({
       event_id: event.event_id,
+      type: event.type,
       sender: event.sender,
       ...(senderName !== undefined ? {senderName} : {}),
       origin_server_ts: event.origin_server_ts,

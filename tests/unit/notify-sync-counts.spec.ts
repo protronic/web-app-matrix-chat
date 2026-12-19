@@ -291,7 +291,11 @@ describe('sync news', () => {
       initial.state,
       sync('s2', {
         join: {
-          '!a:x': joined(3, [event, null, {sender: bob}], [roomName('New'), member(bob, 'Bobby')]),
+          '!a:x': joined(
+            3,
+            [event, null, {sender: bob}, {...message('$untyped'), type: 7}],
+            [roomName('New'), member(bob, 'Bobby')],
+          ),
         },
       }),
     );
@@ -308,6 +312,7 @@ describe('sync news', () => {
     expect(result.news.rooms[0].events).toHaveLength(1);
     expect(result.news.rooms[0].events[0]).toEqual({
       event_id: '$new',
+      type: 'm.room.message',
       sender: bob,
       senderName: 'Bobby',
       origin_server_ts: 1_700_000_000_000,

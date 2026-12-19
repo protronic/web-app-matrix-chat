@@ -30,8 +30,11 @@ import type {ResourceLookup} from '../files/lookup';
 import type {FileReference} from '../files/reference';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
+import type {NotificationPermissionState} from '../notify/decide';
 import type {UnreadLink} from '../notify/headerUnread';
+import type {BrowserNotifierLink} from '../notify/notifier';
 import {elementHomeUrl, elementRoomUrl} from '../ui/element';
+import {deriveNotificationSwitch} from '../ui/notificationSwitch';
 import type {UserSearchFn} from '../ui/userSearch';
 
 const props = defineProps<{
@@ -55,6 +58,8 @@ const props = defineProps<{
   searchMinLength?: number;
   /** Tab-wide unread source, supplied by the host when notifications are enabled. */
   unread?: UnreadLink;
+  /** Browser notifications, supplied only when the app configuration enables them. */
+  notifier?: BrowserNotifierLink;
 }>();
 
 const {$gettext} = useGettext();
@@ -80,6 +85,83 @@ const {
   onSessionChange: () => props.unread?.sessionChanged(),
 });
 const liveUnread = useLiveUnread(() => props.unread);
+
+const notificationEnabled = ref(false);
+const notificationPermission = ref<NotificationPermissionState>('unsupported');
+const notificationLastResult = ref<NotificationPermissionState | null>(null);
+const notificationSwitch = computed(() =>
+  deriveNotificationSwitch({
+    enabled: notificationEnabled.value,
+    permission: notificationPermission.value,
+    lastResult: notificationLastResult.value,
+  }),
+);
+const notificationHint = computed(() => {
+  switch (notificationSwitch.value.hint) {
+    case 'unsupported':
+      return $gettext(
+        'Browser notifications are not supported by this browser or this connection.',
+      );
+    case 'denied':
+      return $gettext(
+        'Browser notifications are blocked. Allow them in the browser site settings: open the icon next to the address, then Site settings and Notifications.',
+      );
+    case 'default':
+      return $gettext(
+        'The browser notification request was closed without a decision. Browser notifications remain off.',
+      );
+    case null:
+      return null;
+  }
+});
+let notificationRequest = 0;
+
+function refreshNotificationSwitch() {
+  notificationEnabled.value = props.notifier?.enabled() ?? false;
+  notificationPermission.value = props.notifier?.permission() ?? 'unsupported';
+}
+
+watch(
+  () => [props.notifier, session.value] as const,
+  () => {
+    notificationRequest += 1;
+    notificationLastResult.value = null;
+    refreshNotificationSwitch();
+  },
+  {immediate: true},
+);
+
+function onNotificationToggle(checked: boolean) {
+  const notifier = props.notifier;
+  if (!notifier || !session.value) return;
+  const request = ++notificationRequest;
+  notificationLastResult.value = null;
+
+  if (!checked) {
+    notifier.setEnabled(false);
+    refreshNotificationSwitch();
+    return;
+  }
+
+  const current = notifier.permission();
+  notificationPermission.value = current;
+  if (current === 'default') {
+    // This call must stay in the synchronous click task for user activation.
+    const pending = notifier.requestPermission();
+    void pending.then((result) => {
+      if (request !== notificationRequest) return;
+      notificationPermission.value = result;
+      notificationLastResult.value = result;
+      notifier.setEnabled(result === 'granted');
+      notificationEnabled.value = notifier.enabled();
+    });
+    return;
+  }
+
+  notificationLastResult.value = current;
+  notifier.setEnabled(current === 'granted');
+  notificationEnabled.value = notifier.enabled();
+}
 
 /** Base address of Element Web; without it nothing points there. */
 const elementWebUrl = computed(() =>
@@ -112,6 +194,7 @@ function startChat(current: ChatSession) {
       accessToken: tokenSource.accessToken,
       fetch: deps.fetch,
       emptyRoomName: $gettext('Unnamed room'),
+      onNotification: (candidate) => void props.notifier?.notify(candidate),
       onSignedOut() {
         if (chatClient.value !== client) return;
         handleSignedOut();
@@ -130,6 +213,15 @@ watch(
 
 // The route says which room is open; the client holds its history.
 const selectedRoomId = computed(() => props.roomId || null);
+let releaseOpenRoom: (() => void) | undefined;
+watch(
+  [selectedRoomId, () => props.notifier],
+  ([roomId, notifier]) => {
+    releaseOpenRoom?.();
+    releaseOpenRoom = roomId ? notifier?.openRoom(roomId) : undefined;
+  },
+  {immediate: true},
+);
 watch([chatClient, selectedRoomId], () => chatClient.value?.selectRoom(selectedRoomId.value), {
   immediate: true,
 });
@@ -226,6 +318,9 @@ onMounted(() => {
   clock = setInterval(() => (now.value = Date.now()), 60_000);
 });
 onBeforeUnmount(() => {
+  notificationRequest += 1;
+  releaseOpenRoom?.();
+  releaseOpenRoom = undefined;
   clearInterval(clock);
   stopChat();
 });
@@ -258,6 +353,28 @@ onBeforeUnmount(() => {
         </oc-button>
       </div>
     </header>
+
+    <div
+      v-if="session && notifier && !problem"
+      class="matrix-chat-notification-settings"
+      data-testid="matrix-chat-notification-settings"
+    >
+      <oc-switch
+        :checked="notificationSwitch.checked"
+        :disabled="notificationSwitch.disabled"
+        :label="$gettext('Browser notifications')"
+        @update:checked="onNotificationToggle"
+      />
+      <p
+        v-if="notificationHint"
+        class="matrix-chat-notification-hint"
+        data-testid="matrix-chat-notification-hint"
+        role="status"
+        aria-live="polite"
+      >
+        {{ notificationHint }}
+      </p>
+    </div>
 
     <div v-if="problem" class="matrix-chat-state" data-testid="matrix-chat-not-configured" role="status">
       <chat-notice icon="chat-off" :title="$gettext('The chat is not set up yet.')">
@@ -517,6 +634,23 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
   font-size: 0.875rem;
   color: var(--oc-role-on-surface-variant, inherit);
+}
+
+.matrix-chat-notification-settings {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  align-items: center;
+  padding: 0.625rem 1rem;
+  font-size: 0.875rem;
+  border-bottom: 1px solid var(--oc-role-outline-variant);
+}
+
+.matrix-chat-notification-hint {
+  flex: 1 1 20rem;
+  margin: 0;
+  color: var(--oc-role-on-surface-variant);
 }
 
 .matrix-chat-state {

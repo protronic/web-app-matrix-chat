@@ -12,7 +12,7 @@ import {
   type FileReference,
 } from '../../src/files/reference';
 import {type ChatClient, type ChatClientOptions, startChatClient} from '../../src/matrix/client';
-import type {ChatState} from '../../src/matrix/types';
+import type {ChatState, NotificationCandidate} from '../../src/matrix/types';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
 
 /**
@@ -1668,6 +1668,275 @@ describe('read marker', () => {
         homeserver.requests.filter((request) => request.url.endsWith('/read_markers')),
       ).toHaveLength(2),
     );
+  });
+});
+
+describe('notification candidates', () => {
+  it('does not report messages or invitations from the first sync', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: others,
+      events: [{sender: bob, body: 'Already here'}],
+    });
+    homeserver.addInvite({id: '!inv:x', name: 'Planning', inviter: bob, inviterName: 'Bob'});
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(candidates).toEqual([]);
+  });
+
+  it('reports one new foreign message with its plain data and push result', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: others});
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+
+    const event = homeserver.addEvent('!a:x', {sender: bob, body: 'Hello'});
+    await vi.waitFor(() => expect(candidates).toHaveLength(1));
+    expect(candidates[0]).toEqual({
+      kind: 'message',
+      roomId: '!a:x',
+      roomName: 'Alpha',
+      eventId: event.event_id,
+      senderId: bob,
+      senderName: 'Bob',
+      text: 'Hello',
+      own: false,
+      counted: true,
+    });
+  });
+
+  it('reports a muted room with counted false', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: others});
+    homeserver.setRoomMuted('!a:x');
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+
+    homeserver.addEvent('!a:x', {sender: bob, body: 'Quiet'});
+    await vi.waitFor(() => expect(candidates).toHaveLength(1));
+    expect(candidates[0]).toMatchObject({text: 'Quiet', counted: false, own: false});
+  });
+
+  it('never reports a local echo or an own message as foreign', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: others});
+    let release: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const candidates: NotificationCandidate[] = [];
+    const client = start({
+      fetch: async (input, init) => {
+        if (init?.method === 'PUT' && /\/send\//.test(String(input))) await held;
+        return homeserver.fetch(input, init);
+      },
+      onNotification: (candidate) => candidates.push(candidate),
+    });
+    await ready(client);
+    client.selectRoom('!a:x');
+
+    client.sendText('Own message');
+    try {
+      await until(
+        client,
+        (state) =>
+          state.timeline?.messages.at(-1)?.text === 'Own message' &&
+          state.timeline.messages.at(-1)?.status === 'sending',
+      );
+      expect(candidates).toEqual([]);
+    } finally {
+      release();
+    }
+    await until(client, sent('Own message'));
+    homeserver.addEvent('!a:x', {sender: bob, body: 'After own'});
+    await vi.waitFor(() =>
+      expect(candidates.some((candidate) => candidate.text === 'After own')).toBe(true),
+    );
+
+    const stored = homeserver.rooms
+      .get('!a:x')
+      ?.events.find((event) => event.content.body === 'Own message');
+    const own = candidates.filter((candidate) => candidate.text === 'Own message');
+    expect(own.length).toBeLessThanOrEqual(1);
+    for (const candidate of own) {
+      expect(candidate).toMatchObject({own: true, eventId: stored?.event_id});
+    }
+  });
+
+  it('does not report messages loaded by loadOlder', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: {[bob]: 'Bob'},
+      events: Array.from({length: 12}, (_, index) => ({
+        sender: bob,
+        body: `Message ${index + 1}`,
+      })),
+    });
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+    client.selectRoom('!a:x');
+
+    await client.loadOlder();
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(candidates).toEqual([]);
+  });
+
+  it('includes a validated file reference', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: others});
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+    const content = fileReferenceContent(reference, openCloudUrl, 'Please review');
+
+    const event = homeserver.addEvent('!a:x', {sender: bob, content});
+    await vi.waitFor(() => expect(candidates).toHaveLength(1));
+    expect(candidates[0]).toMatchObject({
+      eventId: event.event_id,
+      text: content.body,
+      file: reference,
+      counted: true,
+    });
+  });
+
+  it('reports a new invitation once and none which was open at start', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addInvite({id: '!old:x', name: 'Old', inviter: carol, inviterName: 'Carol'});
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+    expect(candidates).toEqual([]);
+
+    homeserver.addInvite({id: '!new:x', name: 'Planning', inviter: bob, inviterName: 'Bob'});
+    await until(client, (state) => state.invites.length === 2);
+    await vi.waitFor(() => expect(candidates).toHaveLength(1));
+    expect(candidates[0]).toEqual({
+      kind: 'invite',
+      roomId: '!new:x',
+      roomName: 'Planning',
+      eventId: '',
+      senderId: bob,
+      senderName: 'Bob',
+      own: false,
+      counted: true,
+    });
+
+    client.selectRoom(null);
+    client.selectRoom(null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(candidates).toHaveLength(1);
+  });
+
+  it('isolates a throwing callback from sync and the chat state', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: others});
+    const onNotification = vi.fn(() => {
+      throw new Error('consumer failed');
+    });
+    const client = start({onNotification});
+    await ready(client);
+
+    homeserver.addEvent('!a:x', {sender: bob, body: 'First'});
+    await until(client, (state) => state.rooms[0]?.lastMessage?.text === 'First');
+    expect(onNotification).toHaveBeenCalledTimes(1);
+    homeserver.addEvent('!a:x', {sender: bob, body: 'Second'});
+    await until(client, (state) => state.rooms[0]?.lastMessage?.text === 'Second');
+    expect(onNotification).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not report initial history of a room discovered later', async () => {
+    const {homeserver, start} = setup();
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+
+    homeserver.addRoom({
+      id: '!new:x',
+      name: 'New room',
+      members: others,
+      events: [{sender: bob, body: 'Old history'}],
+    });
+    await until(client, (state) => state.rooms.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(candidates).toEqual([]);
+  });
+
+  it('ignores space messages, edits and redactions', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: others,
+      events: [{sender: bob, body: 'Original'}],
+    });
+    homeserver.addRoom({id: '!space:x', name: 'Space', space: true, members: others});
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+    const original = homeserver.rooms
+      .get('!a:x')
+      ?.events.find((event) => event.content.body === 'Original');
+    if (!original) throw new Error('the original event is missing');
+
+    homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: {
+        msgtype: 'm.text',
+        body: '* Edited',
+        'm.new_content': {msgtype: 'm.text', body: 'Edited'},
+        'm.relates_to': {rel_type: 'm.replace', event_id: original.event_id},
+      },
+    });
+    await until(client, (state) => state.rooms[0]?.lastMessage?.edited === true);
+    homeserver.addEvent('!a:x', {
+      type: 'm.room.redaction',
+      sender: bob,
+      redacts: original.event_id,
+      content: {redacts: original.event_id},
+    });
+    await until(client, (state) => state.rooms[0]?.lastMessage?.kind === 'removed');
+    homeserver.addEvent('!space:x', {sender: bob, body: 'Space news'});
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(candidates).toEqual([]);
+  });
+
+  it('suppresses a limited timeline and reports the next genuinely new message', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: others});
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+
+    for (let index = 0; index < 30; index++) {
+      homeserver.addEvent('!a:x', {sender: bob, body: `Gap ${index}`});
+    }
+    await until(client, (state) => state.rooms[0]?.lastMessage?.text === 'Gap 29');
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(candidates).toEqual([]);
+
+    homeserver.addEvent('!a:x', {sender: bob, body: 'After gap'});
+    await vi.waitFor(() => expect(candidates).toHaveLength(1));
+    expect(candidates[0]).toMatchObject({text: 'After gap', counted: true});
+  });
+
+  it('reports nothing after stop', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: others});
+    const candidates: NotificationCandidate[] = [];
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+    client.stop();
+
+    homeserver.addEvent('!a:x', {sender: bob, body: 'After stop'});
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    expect(candidates).toEqual([]);
   });
 });
 

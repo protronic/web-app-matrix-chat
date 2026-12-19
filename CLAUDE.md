@@ -12,9 +12,9 @@ geschieht in der App im Tab „Chat“ der Seitenleiste (Issue #12); einen eigen
 
 Stand: „Step 3“ (Dateien im Chat, Issue #13) ist in der App umgesetzt (Verweise, Karten, „Im Chat
 teilen“ und Anhängen im Schreibfeld); die Abnahme am Demo-Stack steht aus. „Step 4“
-(Benachrichtigungen) ist begonnen: Hintergrund-Abgleich ohne SDK (Issue #23) und Kopfleiste mit
-Symbol und Zähler (Issue #24) sind umgesetzt, ihre Abnahme am Demo-Stack steht aus.
-Browser-Benachrichtigungen sind offen.
+(Benachrichtigungen): Hintergrund-Abgleich ohne SDK (Issue #23), Kopfleiste mit Symbol und Zähler
+(Issue #24) und Browser-Benachrichtigungen (Issue #25) sind umgesetzt; die Abnahme am Demo-Stack
+steht aus.
 
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
@@ -67,14 +67,17 @@ Browser-Benachrichtigungen sind offen.
   `FilePickerModal`; `pickFile` wird als Prop an `ChatView.vue` und `SpaceChatPanel.vue` gereicht.
   Dort wandelt `pickAttachment` die Ressource in eine geprüfte Referenz um; die gebundene Funktion
   geht über `RoomConversation.vue` an `MessageComposer.vue`, ohne Prop gibt es keinen Knopf.
-  `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die
-  Ansicht mit Sitzung und Zuständen; ihre Auswahl startet im persönlichen Space. Texte englisch im
-  Code (`$gettext`, `$ngettext`), deutsch in `l10n/translations.json`; ein Unit-Test prüft, dass
+  `src/app.ts`: App-Id und Namen, `src/views/ChatView.vue`: die Ansicht mit Sitzung, Zuständen und
+  Schalter „Benachrichtigungen im Browser“ (nur bei `notifications`, Standard aus, Erlaubnis im
+  Klick); ihre Auswahl startet im persönlichen Space. Texte englisch im Code (`$gettext`,
+  `$ngettext`), deutsch in `l10n/translations.json`; ein Unit-Test prüft, dass
   keine Übersetzung fehlt und deutsche Pluralformen als Array mit zwei Einträgen vorliegen.
 - `src/index.ts` registriert außerdem die Erweiterung `customComponent` mit Id
   `app.matrix-chat.headerIndicator` an `app.runtime.header.right`. `createHeaderUnread` verbindet
-  Sitzung, Hintergrund-Abgleich und Hub; die optionale Prop `unread` geht an `ChatView.vue`,
-  `SpaceChatPanel.vue` und `ShareToChat.vue`.
+  Sitzung, Hintergrund-Abgleich und Hub; `onNews` reicht die Neuigkeiten durch.
+  `createBrowserNotifier` wird einmal je Browser-Tab verdrahtet. Die optionalen Props `unread` und
+  `notifier` gehen an `ChatView.vue`, `SpaceChatPanel.vue` und `ShareToChat.vue`. `openRoom(roomId)`
+  meldet den geöffneten Raum.
 - `src/components/`: Raumliste mit Einladungen, Unterhaltung, Verlauf, Nachricht,
   `MessageComposer.vue` (Eingabefeld), Zustandshinweis, `NewConversation.vue` (Namenssuche für
   eine neue Direktnachricht) und `FileCard.vue` (Dateikarte im Verlauf mit permanentem Link und
@@ -130,8 +133,12 @@ Browser-Benachrichtigungen sind offen.
   Nachricht übernommen.
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
   hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
-  Referenz. Für den Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums, eine
-  Momentaufnahme (Mitglieder, Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
+  Referenz. `startChatClient` meldet über `onNotification` neue Live-Nachrichten und Einladungen
+  nach der ersten fertigen Synchronisation; `NotificationCandidate` in `types.ts` beschreibt die
+  SDK-freie Datenform. Gezählt ist, was `getPushActionsForEvent(...).notify` meldet. Ausgenommen
+  sind Nachladen, lokale Echos, Spaces, Bearbeitungen und beim Start offene Einladungen. Für den
+  Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums, eine Momentaufnahme (Mitglieder,
+  Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
   der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts`
   ist der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab,
   `media.ts` lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und
@@ -152,8 +159,19 @@ Browser-Benachrichtigungen sind offen.
   wachsender Abstand bei Fehlern, Token über `createAuthorizedFetch`, endgültiger Stopp bei
   `signed-out`), `unreadHub.ts` (`createUnreadHub`: eine Quelle je Browser-Tab; solange eine
   Live-Quelle registriert ist, läuft kein Hintergrund-Abgleich; Live-Registrierungen und ihre
-  letzten Meldungen überleben `stop()`/`start()`). Die Konfiguration in `src/config.ts` kennt
-  `notifications` (Standard an; aus nur bei `false` als boolescher Wert oder Zeichenkette).
+  letzten Meldungen überleben `stop()`/`start()`). `decide.ts` (`candidatesFromNews`: aus den
+  Neuigkeiten von `applySync` Anstiege von `notification_count`, die neuesten fremden
+  `m.room.message` bis zur Höhe des Anstiegs und neue Einladungen; erste Antwort ohne Auslöser;
+  `decideNotification`: eigene/nicht gezählte Ereignisse und der im Vordergrund geöffnete Raum
+  lösen nichts aus; 120 Zeichen reiner Text, Dateiverweis/Einladung, `tag`, `silent: true`, kein
+  `requireInteraction`), `preference.ts` (Opt-in je Browser unter
+  `matrix-chat:browser-notifications`, Standard aus), `browserNotifications.ts` (Erlaubnis und
+  Anzeige, Schließen beim Klick, unsicherer Kontext als nicht unterstützt), `dedupe.ts` (Web Locks
+  um `matrix-chat:notified`, 50 Einträge für 5 Minuten, ohne Locks nur der Eintrag; zusätzlich
+  `tag`) und `notifier.ts` (`createBrowserNotifier`: Hintergrund-Neuigkeiten und Live-Kandidaten,
+  Klick mit `window.focus()` und Route, `openRoom(roomId)`). Die Konfiguration in `src/config.ts`
+  kennt `notifications` (Standard an; aus nur bei `false` als boolescher Wert oder Zeichenkette;
+  dann auch kein Schalter und keine Browser-Benachrichtigungen).
   `headerUnread.ts` (`createHeaderUnread`) ist in `src/index.ts` verdrahtet: eine Koordination je
   Browser-Tab verbindet die gespeicherte Sitzung (`readSession`, Vergleich
   `ownerId`/`homeserverUrl`) mit Hintergrund-Abgleich und Hub. Sie reagiert auf `storage`-Ereignisse,
@@ -174,8 +192,9 @@ Browser-Benachrichtigungen sind offen.
   vorgerücktem Lesezeiger (Felder optional, bei `limit: 0` still), beachtet Timeline-/State-
   Typfilter und meldet Einladungen inkrementell nur neu. `readElsewhere(roomId, eventId?)` bildet
   das Lesen in einem anderen Client nach, `openSyncs()`/`maxOpenSyncs()` zählen offene
-  `/sync`-Aufrufe beziehungsweise deren Höchststand. `setUnread` bleibt eine Testhilfe, die einen
-  Zähler auch ohne Ereignis meldet.
+  `/sync`-Aufrufe beziehungsweise deren Höchststand. `/pushrules/` liefert Standard-Push-Regeln;
+  `setRoomMuted(roomId, muted?)` setzt vor dem Start eine raumspezifische `dont_notify`-Regel oder
+  entfernt sie. `setUnread` bleibt eine Testhilfe, die einen Zähler auch ohne Ereignis meldet.
   `tests/mocks/userDirectory.ts` bildet die Graph-Benutzersuche für Unit-Tests und die
   Harness-Fixture `directory` nach.
 - `tests/mocks/spaceDirectory.ts`: nachgebildete Graph-Schnittstelle für Berechtigungen, Gruppen
@@ -194,7 +213,9 @@ Browser-Benachrichtigungen sind offen.
   `?panel=share` den Dialog „Im Chat teilen“ und über `?panel=header` eine nachgebildete Kopfleiste
   mit Platzhalter-Route `#/harness-files` zeigen; die Ansicht bleibt über die Route erreichbar.
   Optionen für Tab und Dialog siehe `runtime.ts`. `tests/harness/header.spec.ts` prüft die
-  Kopfleiste. Für den Tab bildet
+  Kopfleiste. `tests/harness/notificationApi.ts` bildet die Notification API per `addInitScript`
+  samt Erlaubnis, Fokus und Sichtbarkeit nach; `tests/harness/notifications.spec.ts` prüft die
+  Browser-Benachrichtigungen. Für den Tab bildet
   `index.html` den Body der Sidebar aus OpenCloud Web 9.0.0 mit fester Höhe, `overflow: auto`,
   Padding, `.sidebar-panel__body-content` und dem Flex-Wrapper ohne feste Höhe nach.
   `tests/harness/space-layout.spec.ts` prüft daran langen Verlauf, Scrollen und Größenänderungen.

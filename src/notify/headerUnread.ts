@@ -11,6 +11,7 @@ import {
   type BackgroundSync,
   type BackgroundSyncOptions,
 } from './backgroundSync';
+import type {SyncNews} from './syncCounts';
 import {createUnreadHub, type LiveSource} from './unreadHub';
 
 export type HeaderUnreadState = {
@@ -68,6 +69,8 @@ export function createHeaderUnread(options: {
   deps: SessionDeps;
   homeserverUrl: string;
   ownerId?: string;
+  /** New background news, tagged with the user of the session that produced it. */
+  onNews?: (news: SyncNews, ownUserId: string) => void;
   /** Subscribes to `storage` events; default: window.addEventListener('storage', …). Returns unsubscribe. */
   onStorage?: (listener: (event: {key: string | null}) => void) => () => void;
   /** Optional timer/now/random overrides passed to startBackgroundSync, for tests. */
@@ -120,6 +123,7 @@ export function createHeaderUnread(options: {
       homeserverUrl: options.homeserverUrl,
       accessToken: createTokenSource(options.deps).accessToken,
       userId: session.userId,
+      onNews: (news) => options.onNews?.(news, session.userId),
       ...options.background,
     });
 

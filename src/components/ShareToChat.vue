@@ -31,6 +31,7 @@ import {
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import type {UnreadLink} from '../notify/headerUnread';
+import type {BrowserNotifierLink} from '../notify/notifier';
 import ChatNotice from './ChatNotice.vue';
 
 const props = withDefaults(
@@ -48,6 +49,8 @@ const props = withDefaults(
     close: (result?: ShareResult) => void;
     /** Tab-wide unread source, supplied by the host when notifications are enabled. */
     unread?: UnreadLink;
+    /** Browser notifications, supplied only when the app configuration enables them. */
+    notifier?: BrowserNotifierLink;
   }>(),
   {modal: () => ({id: '', title: ''})},
 );
@@ -153,6 +156,7 @@ function startChat(current: ChatSession) {
       accessToken: tokenSource.accessToken,
       fetch: deps.fetch,
       emptyRoomName: $gettext('Unnamed room'),
+      onNotification: (candidate) => void props.notifier?.notify(candidate),
       onSignedOut() {
         if (chatClient.value !== client) return;
         handleSignedOut();

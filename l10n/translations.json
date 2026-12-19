@@ -139,6 +139,13 @@
     "Share in chat": "Im Chat teilen",
     "Shared in chat: %{room}": "Im Chat geteilt: %{room}",
     "The file could not be shared.": "Die Datei konnte nicht geteilt werden.",
-    "You are not in a room yet. Open the chat to join or start a conversation.": "Du bist noch in keinem Raum. Öffne den Chat, um einem Raum beizutreten oder eine Unterhaltung zu beginnen."
+    "You are not in a room yet. Open the chat to join or start a conversation.": "Du bist noch in keinem Raum. Öffne den Chat, um einem Raum beizutreten oder eine Unterhaltung zu beginnen.",
+    "New message": "Neue Nachricht",
+    "%{name} invited you to a conversation": "%{name} hat dich zu einer Unterhaltung eingeladen",
+    "You were invited to a conversation": "Du wurdest zu einer Unterhaltung eingeladen",
+    "Browser notifications": "Benachrichtigungen im Browser",
+    "Browser notifications are not supported by this browser or this connection.": "Browser-Benachrichtigungen werden von diesem Browser oder dieser Verbindung nicht unterstützt.",
+    "Browser notifications are blocked. Allow them in the browser site settings: open the icon next to the address, then Site settings and Notifications.": "Browser-Benachrichtigungen sind blockiert. Erlaube sie in den Website-Einstellungen des Browsers: Öffne das Symbol neben der Adresse und dann „Website-Einstellungen“ und „Benachrichtigungen“.",
+    "The browser notification request was closed without a decision. Browser notifications remain off.": "Die Abfrage für Browser-Benachrichtigungen wurde ohne Entscheidung geschlossen. Browser-Benachrichtigungen bleiben aus."
   }
 }

@@ -4,8 +4,8 @@ OpenCloud-Web-Extension (App-Id `matrix-chat`), die einen Matrix-Chat in OpenClo
 Benutzer melden sich mit ihrem OpenCloud-Konto an, ohne ein Passwort einzugeben.
 
 **Stand:** Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben, Direktnachrichten per Namenssuche,
-Chat-Tab für Projekt-Spaces, Dateiverweise und Symbol mit Zähler in der Kopfleiste.
-Browser-Benachrichtigungen folgen in einer späteren Phase, siehe [Grenzen](#grenzen).
+Chat-Tab für Projekt-Spaces, Dateiverweise, Symbol mit Zähler in der Kopfleiste und optionale
+Browser-Benachrichtigungen.
 
 - Homeserver, Element Web und der Keycloak-Client kommen aus
   [protronic/opencloud-compose](https://github.com/protronic/opencloud-compose) (Verzeichnis
@@ -24,6 +24,17 @@ Browser-Benachrichtigungen folgen in einer späteren Phase, siehe [Grenzen](#gre
   Kopfleiste, auch außerhalb der Chat-Ansicht. Der Zähler summiert die Benachrichtigungen der Räume
   und die Einladungen und zeigt über 99 „99+“; ohne Ungelesenes erscheint keine Zahl. Ein Klick
   öffnet die Ansicht, bei genau einem Raum mit Ungelesenem diesen Raum.
+- **Browser-Benachrichtigungen (opt-in):** Der Schalter „Benachrichtigungen im Browser“ in der
+  Ansicht „Chat“ ist standardmäßig aus. Die Einstellung gilt je Browser und liegt unter
+  `matrix-chat:browser-notifications` im `localStorage`; wirksam ist sie nur mit erteilter
+  Browser-Erlaubnis, die das Einschalten im Klick anfragt. Verweigerung und fehlende Unterstützung
+  erklärt die Ansicht. Neue fremde Nachrichten, die der Homeserver als Benachrichtigung zählt, und
+  neue Einladungen lösen Benachrichtigungen aus; eigene Nachrichten und der im Vordergrund
+  geöffnete Raum bleiben ausgenommen. Titel ist der Raum, der Text
+  „<Absender>: <Anfang des Textes>“ (120 Zeichen, reiner Text), bei Dateiverweisen
+  „Datei: <Name>“; Einladungen haben einen eigenen Text. Die Benachrichtigungen sind stumm.
+  Doppelte Anzeigen in zwei Tabs verhindern `tag`, Web Locks und ein kurzer `localStorage`-Eintrag.
+  Ein Klick holt das Fenster nach vorn und öffnet den Raum, bei Einladungen die Ansicht ohne Raum.
 - **Tab „Chat“ für Projekt-Spaces** in der Seitenleiste von OpenCloud: Er erscheint für eine
   einzelne ausgewählte Ressource in einem Projekt-Space (Space, Ordner oder Datei), nicht in
   persönlichen Spaces und nicht bei Freigaben. Er zeigt den Raum des Space mit Verlauf und
@@ -120,7 +131,8 @@ matrix-chat:
     homeserverUrl: https://matrix.example.org
     # Optional: Adresse von Element Web für die Links „Element öffnen“
     elementWebUrl: https://chat.example.org
-    # Optional: Abgleich und Anzeige in der Kopfleiste (Standard: an); false schaltet beides ab
+    # Optional: Abgleich und Kopfleiste (Standard: an); false schaltet diese sowie Schalter und
+    # Browser-Benachrichtigungen ab
     notifications: true
 ```
 
@@ -129,6 +141,9 @@ matrix-chat:
 | `homeserverUrl` | ja      | Basisadresse des Homeservers. Von dort lädt die App die Endpunkte der Anmeldung (`auth_metadata`).    |
 | `elementWebUrl` | nein    | Basisadresse von Element Web. Ohne sie zeigt die App keine Links nach Element.                         |
 | `notifications` | nein    | Hintergrund-Abgleich und Anzeige in der Kopfleiste (Standard: an). `false` schaltet beides ab. |
+
+`notifications: false` schaltet neben Hintergrund-Abgleich und Kopfleiste auch den Schalter und alle
+Browser-Benachrichtigungen ab.
 
 Regeln für beide Adressen (`src/config.ts`):
 
@@ -214,9 +229,13 @@ sich die App dort selbst (ohne Secret).
   Teilens und für alle Mitglieder des Raums lesbar, auch für Mitglieder ohne Zugriff auf die Datei.
 - **Andere Nachrichtenarten:** Bilder, native Matrix-Dateianhänge, Audio, Video, Standorte, Sticker
   und Umfragen erscheinen weiterhin als einzeiliger Hinweis („wird hier nicht angezeigt“).
-- **Keine Browser-Benachrichtigungen.** Bei aktiviertem `notifications` gibt es das Symbol mit
-  Zähler in der Kopfleiste, solange OpenCloud in einem Browser-Tab offen ist und eine Chat-Sitzung
-  besteht – auch außerhalb der Chat-Ansicht. Browser-Benachrichtigungen gibt es noch nicht.
+- **Grenzen der Browser-Benachrichtigungen:** Sie funktionieren nur, solange OpenCloud in einem
+  Browser-Tab geöffnet ist; bei geschlossenem Browser gibt es keinen Push, ein Service Worker wird
+  nicht verwendet. Es gibt keinen Ton, Einstellungen je Raum bleiben Element Web überlassen. Auf
+  Chrome für Android wirft `new Notification` ohne Service Worker eine Ausnahme, daher gibt es dort
+  keine Benachrichtigungen. In unsicherem Kontext (`http`) ist die API nicht unterstützt. Die
+  Erlaubnis gilt je Ursprung und damit für ganz OpenCloud. Sind zwei Tabs offen und der Raum im
+  Vordergrund-Tab geöffnet, kann der andere Tab in seltenen Wettläufen trotzdem melden.
 - **Keine Räume für Freigaben oder persönliche Spaces.**
 - **Verlassen des Space:** Wer den Space verlässt, bleibt im Raum, bis ein Moderator den Tab
   öffnet.
@@ -434,6 +453,19 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Ein Klick öffnet die Chat-Ansicht; ist genau ein Raum ungelesen, öffnet er diesen direkt.
 - [ ] Die Zahl der offenen Aufrufe am Homeserver wurde bei Hintergrund-Abgleich, geöffneter
       Chat-Ansicht und mehreren Browser-Tabs geprüft.
+
+**Browser-Benachrichtigungen**
+
+- [ ] Der Schalter ist standardmäßig aus; `notifications: false` blendet ihn aus und unterdrückt
+      Benachrichtigungen.
+- [ ] In Chrome und Firefox fragt das Einschalten die Erlaubnis ab und echte Benachrichtigungen
+      erscheinen für neue Nachrichten und Einladungen.
+- [ ] Eine verweigerte Erlaubnis wird erklärt; nach erneuter Erlaubnis in den Browser-Einstellungen
+      funktionieren die Benachrichtigungen wieder.
+- [ ] Ein Klick holt das Fenster nach vorn, schließt die Benachrichtigung und öffnet den Raum; bei
+      einer Einladung öffnet er die Ansicht ohne Raum.
+- [ ] Bei zwei offenen Tabs erscheint dieselbe Benachrichtigung nur einmal.
+- [ ] Das Betriebssystem spielt bei den stumm geschalteten Benachrichtigungen keinen Ton ab.
 
 **Direktnachrichten**
 

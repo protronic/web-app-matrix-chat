@@ -1,5 +1,22 @@
 import type {FileReference} from '../files/reference';
 
+/** A new message or invitation that may be worth a browser notification. Plain data. */
+export type NotificationCandidate = {
+  kind: 'message' | 'invite';
+  roomId: string;
+  /** '' when unknown: a neutral text is used. */
+  roomName: string;
+  /** '' for an invitation without a known event. */
+  eventId: string;
+  senderId: string;
+  /** '' when unknown: the Matrix id is shown. */
+  senderName: string;
+  text?: string;
+  file?: FileReference;
+  own: boolean;
+  counted: boolean;
+};
+
 /**
  * The state of the chat as the interface sees it. Plain data only: no object
  * of matrix-js-sdk leaves `src/matrix/`.

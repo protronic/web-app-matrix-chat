@@ -21,11 +21,14 @@ import {
   type FileReference,
 } from '../../src/files/reference';
 import type {ShareResourceLike} from '../../src/files/share';
+import {createBrowserNotifications} from '../../src/notify/browserNotifications';
+import {createNotificationClaims} from '../../src/notify/dedupe';
 import {
   createHeaderUnread,
   type HeaderUnread,
   type HeaderUnreadState,
 } from '../../src/notify/headerUnread';
+import {createBrowserNotifier} from '../../src/notify/notifier';
 import {graphSpaceDirectory, type GraphGet} from '../../src/space/graphDirectory';
 import {graphUserSearch} from '../../src/ui/userSearch';
 import {themes} from './themes';
@@ -183,6 +186,11 @@ export function mountInRuntime(
   closeShare: (result?: ShareResult) => void = () => {},
 ): App {
   const config = parseChatConfig(options.applicationConfig);
+  const gettext = createGettext({
+    defaultLanguage: options.language,
+    translations,
+    silent: true,
+  });
   const redirectUri = new URL('signin-callback.html', window.location.href.split(/[?#]/)[0]).href;
   // The same Graph search as OpenCloud, but against the harness origin. The
   // directory fixture answers these requests; AbortSignal follows the search.
@@ -247,12 +255,38 @@ export function mountInRuntime(
           return result;
         };
 
+  function openChat(roomId?: string): void {
+    void router.push({
+      name: 'matrix-chat-chat',
+      params: roomId ? {roomId} : {},
+    });
+  }
+
+  const notificationRuntime =
+    config.ok === true && config.config.notifications
+      ? (() => {
+          const deps = browserDeps();
+          const notifier = createBrowserNotifier({
+            storage: deps.storage,
+            api: createBrowserNotifications(),
+            claims: createNotificationClaims({storage: deps.storage}),
+            windowFocused: () => document.hasFocus(),
+            documentVisible: () => document.visibilityState === 'visible',
+            focusWindow: () => window.focus(),
+            $gettext: gettext.$gettext,
+            open: openChat,
+          });
+          return {deps, notifier};
+        })()
+      : undefined;
+  const notifier = notificationRuntime?.notifier;
   const headerUnread: HeaderUnread | undefined =
-    options.panel === 'header' && config.ok === true && config.config.notifications
+    options.panel === 'header' && notificationRuntime && config.ok === true
       ? createHeaderUnread({
-          deps: browserDeps(),
+          deps: notificationRuntime.deps,
           homeserverUrl: config.config.homeserverUrl,
           ownerId: options.userId,
+          onNews: notificationRuntime.notifier.handleNews,
         })
       : undefined;
 
@@ -277,6 +311,7 @@ export function mountInRuntime(
         redirectUri,
         openCloudUrl: window.location.origin,
         userId: options.userId,
+        notifier,
         ...(options.panel === 'space'
           ? {
               lookupResource,
@@ -370,13 +405,7 @@ export function mountInRuntime(
         })
       : RouterView;
   const app = createApp(root);
-  app.use(
-    createGettext({
-      defaultLanguage: options.language,
-      translations,
-      silent: true,
-    }),
-  );
+  app.use(gettext);
   // The icons are served by the harness (`vite.harness.config.ts`), in OpenCloud by the host.
   app.use(designSystem, {iconUrlPrefix: '/', tokens: {roles: themes[options.theme]}});
   app.use(router);

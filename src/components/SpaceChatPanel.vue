@@ -25,6 +25,7 @@ import type {FileReference} from '../files/reference';
 import {type ChatClient, startChatClient} from '../matrix/client';
 import {emptyChatState} from '../matrix/types';
 import type {UnreadLink} from '../notify/headerUnread';
+import type {BrowserNotifierLink} from '../notify/notifier';
 import {createSpaceChat, emptySpaceChatState, type SpaceChat} from '../space/spaceChat';
 import type {SpaceDirectory} from '../space/members';
 import {elementRoomUrl} from '../ui/element';
@@ -47,6 +48,8 @@ const props = defineProps<{
   directory: SpaceDirectory;
   /** Tab-wide unread source, supplied by the host when notifications are enabled. */
   unread?: UnreadLink;
+  /** Browser notifications, supplied only when the app configuration enables them. */
+  notifier?: BrowserNotifierLink;
 }>();
 
 const {$gettext} = useGettext();
@@ -107,6 +110,7 @@ function startSpaceChat(current: ChatSession) {
       accessToken: tokenSource.accessToken,
       fetch: deps.fetch,
       emptyRoomName: $gettext('Unnamed room'),
+      onNotification: (candidate) => void props.notifier?.notify(candidate),
       onSignedOut() {
         if (chatClient.value !== client) return;
         handleSignedOut();
@@ -156,6 +160,16 @@ const timeline = computed(() =>
     ? chat.value.timeline
     : null,
 );
+const displayedRoomId = computed(() => timeline.value?.roomId ?? null);
+let releaseOpenRoom: (() => void) | undefined;
+watch(
+  [displayedRoomId, () => props.notifier],
+  ([roomId, notifier]) => {
+    releaseOpenRoom?.();
+    releaseOpenRoom = roomId ? notifier?.openRoom(roomId) : undefined;
+  },
+  {immediate: true},
+);
 const elementWebUrl = computed(() =>
   props.config.ok === true ? (props.config.config.elementWebUrl ?? null) : null,
 );
@@ -199,6 +213,8 @@ onMounted(() => {
   clock = setInterval(() => (now.value = Date.now()), 60_000);
 });
 onBeforeUnmount(() => {
+  releaseOpenRoom?.();
+  releaseOpenRoom = undefined;
   clearInterval(clock);
   stopSpaceChat();
 });

@@ -35,11 +35,14 @@ import {
   shareSpace,
   type ShareResourceLike,
 } from './files/share';
+import {createBrowserNotifications} from './notify/browserNotifications';
+import {createNotificationClaims} from './notify/dedupe';
 import {
   createHeaderUnread,
   type HeaderUnreadState,
   type UnreadLink,
 } from './notify/headerUnread';
+import {createBrowserNotifier} from './notify/notifier';
 import {graphSpaceDirectory, type GraphGet} from './space/graphDirectory';
 import {graphUserSearch} from './ui/userSearch';
 import {panelSpace, type SpacePanelItem} from './ui/spacePanel';
@@ -89,15 +92,35 @@ export default defineWebApplication({
 
     // From `config` of the app in apps.yaml; the view explains what is missing or wrong.
     const config = parseChatConfig(applicationConfig);
+    const openChat = (roomId?: string): void => {
+      void router.push({name: chatRouteName, params: roomId ? {roomId} : {}});
+    };
 
-    const headerUnread =
+    const notificationRuntime =
       config.ok === true && config.config.notifications
-        ? createHeaderUnread({
-            deps: browserDeps(),
-            homeserverUrl: config.config.homeserverUrl,
-            ownerId: userStore.user?.id,
-          })
+        ? (() => {
+            const deps = browserDeps();
+            const notifier = createBrowserNotifier({
+              storage: deps.storage,
+              api: createBrowserNotifications(),
+              claims: createNotificationClaims({storage: deps.storage}),
+              windowFocused: () => document.hasFocus(),
+              documentVisible: () => document.visibilityState === 'visible',
+              focusWindow: () => window.focus(),
+              $gettext,
+              open: openChat,
+            });
+            const headerUnread = createHeaderUnread({
+              deps,
+              homeserverUrl: config.config.homeserverUrl,
+              ownerId: userStore.user?.id,
+              onNews: notifier.handleNews,
+            });
+            return {notifier, headerUnread};
+          })()
         : undefined;
+    const notifier = notificationRuntime?.notifier;
+    const headerUnread = notificationRuntime?.headerUnread;
     const unread: UnreadLink | undefined = headerUnread;
     // Application setup has no component unmount hook; both live until the host unloads the app.
     const headerState = shallowRef<HeaderUnreadState>(
@@ -110,9 +133,6 @@ export default defineWebApplication({
     headerUnread?.state.subscribe((snapshot) => {
       headerState.value = snapshot;
     });
-    const openChat = (roomId?: string): void => {
-      void router.push({name: chatRouteName, params: roomId ? {roomId} : {}});
-    };
 
     const pickFile: PickFile = (options) =>
       new Promise((resolve) => {
@@ -211,6 +231,7 @@ export default defineWebApplication({
           lookupResource,
           pickFile,
           unread,
+          notifier,
           userId: userStore.user?.id,
           roomId: typeof route.params.roomId === 'string' ? route.params.roomId : undefined,
           searchUsers,
@@ -251,6 +272,7 @@ export default defineWebApplication({
             lookupResource,
             pickFile,
             unread,
+            notifier,
             userId: userStore.user?.id,
             space: panelSpace(context),
             directory: spaceDirectory,
@@ -288,6 +310,7 @@ export default defineWebApplication({
               space: shareSpace(space),
               config,
               unread,
+              notifier,
               userId: userStore.user?.id,
               redirectUri,
               openCloudUrl: configStore.serverUrl,

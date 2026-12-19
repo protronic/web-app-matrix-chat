@@ -46,6 +46,7 @@ type HeaderOptions = {
   deps: {fetch: typeof browserFetch};
   homeserverUrl: string;
   ownerId?: string;
+  onNews?: (news: unknown, ownUserId: string) => void;
 };
 const createHeaderUnread = vi.fn((_options: HeaderOptions) => {
   const instance: MockHeader = {
@@ -62,6 +63,24 @@ const createHeaderUnread = vi.fn((_options: HeaderOptions) => {
   headerInstances.push(instance);
   return instance;
 });
+const notifierInstance = {
+  notify: vi.fn(() => Promise.resolve(true)),
+  openRoom: vi.fn(() => vi.fn()),
+  enabled: vi.fn(() => false),
+  setEnabled: vi.fn(),
+  permission: vi.fn(() => 'default' as const),
+  requestPermission: vi.fn(() => Promise.resolve('granted' as const)),
+  handleNews: vi.fn(),
+};
+const createBrowserNotifier = vi.fn((_options: Record<string, unknown>) => notifierInstance);
+const browserNotificationsApi = {
+  permission: vi.fn(() => 'default' as const),
+  requestPermission: vi.fn(() => Promise.resolve('granted' as const)),
+  show: vi.fn(() => true),
+};
+const createBrowserNotifications = vi.fn(() => browserNotificationsApi);
+const notificationClaims = {claim: vi.fn(() => Promise.resolve(true))};
+const createNotificationClaims = vi.fn((_options: {storage: unknown}) => notificationClaims);
 const routerPush = vi.fn();
 const browserFetch = vi.fn();
 const browserDeps = vi.fn(() => ({
@@ -130,6 +149,9 @@ vi.mock('../../src/components/HeaderChatIndicator.vue', () => ({
   default: headerChatIndicator,
 }));
 vi.mock('../../src/notify/headerUnread', () => ({createHeaderUnread}));
+vi.mock('../../src/notify/browserNotifications', () => ({createBrowserNotifications}));
+vi.mock('../../src/notify/dedupe', () => ({createNotificationClaims}));
+vi.mock('../../src/notify/notifier', () => ({createBrowserNotifier}));
 vi.mock('../../src/auth/browser', () => ({browserDeps}));
 vi.mock('../../src/auth/session', () => ({followOwner}));
 vi.mock('@opencloud-eu/web-pkg', () => ({
@@ -219,6 +241,7 @@ type ShareAttrs = {
   redirectUri?: string;
   openCloudUrl: string;
   unread?: unknown;
+  notifier?: unknown;
   close: (result?: {roomId: string; roomName: string; count: number}) => void;
 };
 type MessageOptions = {
@@ -243,6 +266,16 @@ const messageOptions = () =>
 beforeEach(() => {
   headerInstances.splice(0);
   createHeaderUnread.mockClear();
+  createBrowserNotifier.mockClear();
+  createBrowserNotifications.mockClear();
+  createNotificationClaims.mockClear();
+  notifierInstance.notify.mockClear();
+  notifierInstance.openRoom.mockClear();
+  notifierInstance.enabled.mockClear();
+  notifierInstance.setEnabled.mockClear();
+  notifierInstance.permission.mockClear();
+  notifierInstance.requestPermission.mockClear();
+  notifierInstance.handleNews.mockClear();
   routerPush.mockClear();
   browserFetch.mockClear();
   browserDeps.mockClear();
@@ -298,6 +331,7 @@ describe('app definition', () => {
       lookupResource: expect.any(Function),
       pickFile: expect.any(Function),
       unread: expect.any(Object),
+      notifier: notifierInstance,
       userId: 'alice',
       roomId: undefined,
       searchUsers: expect.any(Function),
@@ -352,12 +386,16 @@ describe('app definition', () => {
     const disabled = setupValid(false);
     expect(headerExtension(disabled)).toBeUndefined();
     expect(viewProps(disabled.routes).unread).toBeUndefined();
+    expect(viewProps(disabled.routes).notifier).toBeUndefined();
     const panel = sidebarPanel(disabled)?.panel;
     expect(panel?.componentAttrs?.({root: project, items: [file]}).unread).toBeUndefined();
+    expect(panel?.componentAttrs?.({root: project, items: [file]}).notifier).toBeUndefined();
     shareExtension(disabled)?.action.handler?.({space: project, resources: [file]});
     expect(shareAttrs()?.unread).toBeUndefined();
+    expect(shareAttrs()?.notifier).toBeUndefined();
 
     expect(createHeaderUnread).not.toHaveBeenCalled();
+    expect(createBrowserNotifier).not.toHaveBeenCalled();
     expect(browserFetch).not.toHaveBeenCalled();
   });
 
@@ -374,6 +412,32 @@ describe('app definition', () => {
     const withoutUser = setupValid();
     latestHeader().state.set({visible: true, total: 1, singleUnreadRoomId: alpha});
     expect(extensions(withoutUser)).toEqual([]);
+  });
+
+  it('wires one browser notifier to background news and all three chat surfaces', () => {
+    const result = setupValid();
+    expect(createBrowserNotifier).toHaveBeenCalledOnce();
+    const options = createBrowserNotifier.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(options).toMatchObject({
+      storage: expect.any(Object),
+      api: browserNotificationsApi,
+      claims: notificationClaims,
+      windowFocused: expect.any(Function),
+      documentVisible: expect.any(Function),
+      focusWindow: expect.any(Function),
+      $gettext: expect.any(Function),
+      open: expect.any(Function),
+    });
+    expect(createNotificationClaims).toHaveBeenCalledWith({storage: options.storage});
+    expect(createHeaderUnread.mock.calls[0]?.[0].onNews).toBe(notifierInstance.handleNews);
+    expect(viewProps(result.routes).notifier).toBe(notifierInstance);
+
+    const panel = sidebarPanel(result)?.panel;
+    expect(panel?.componentAttrs?.({root: project, items: [file]}).notifier).toBe(
+      notifierInstance,
+    );
+    shareExtension(result)?.action.handler?.({space: project, resources: [file]});
+    expect(shareAttrs()?.notifier).toBe(notifierInstance);
   });
 
   it('registers a reactive header indicator and opens the chat with or without a room', () => {

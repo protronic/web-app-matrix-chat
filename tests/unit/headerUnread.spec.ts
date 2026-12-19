@@ -10,6 +10,7 @@ import {
   createHeaderUnread,
   type HeaderUnread,
 } from '../../src/notify/headerUnread';
+import type {SyncNews} from '../../src/notify/syncCounts';
 import {
   createMockHomeserver,
   type MockHomeserver,
@@ -84,6 +85,7 @@ type SetupOptions = {
   session?: ChatSession | null;
   ownerId?: string;
   homeserverUrl?: string;
+  onNews?: (news: SyncNews, ownUserId: string) => void;
 };
 
 const running: HeaderUnread[] = [];
@@ -122,6 +124,7 @@ function setup(options: SetupOptions = {}) {
         deps: {storage, fetch: homeserver.fetch},
         homeserverUrl: options.homeserverUrl ?? homeserverUrl,
         ownerId: options.ownerId ?? ownerId,
+        onNews: options.onNews,
         onStorage(listener) {
           storageListener = listener;
           return unsubscribeStorage;
@@ -201,6 +204,36 @@ describe('header unread session selection', () => {
       }),
     );
     expect(context.homeserver.maxOpenSyncs()).toBe(1);
+  });
+
+  it('forwards new background news with the user id of the matching session', async () => {
+    const onNews = vi.fn();
+    const context = setup({onNews});
+    context.homeserver.addRoom({
+      id: alpha,
+      name: 'Alpha',
+      members: {[bob]: 'Bob'},
+    });
+    context.start();
+    await waitForBaseline(context);
+    expect(onNews).not.toHaveBeenCalled();
+
+    context.homeserver.addEvent(alpha, {sender: bob, body: 'New message'});
+    context.timers.runNext();
+
+    await vi.waitFor(() => expect(onNews).toHaveBeenCalledOnce());
+    expect(onNews.mock.calls[0]?.[1]).toBe(alice);
+    expect(onNews.mock.calls[0]?.[0]).toMatchObject({
+      rooms: [
+        {
+          roomId: alpha,
+          previousUnreadCount: 0,
+          unreadCount: 1,
+          events: [expect.objectContaining({sender: bob})],
+        },
+      ],
+      invites: [],
+    });
   });
 
   it('names the only unread room when there is no invitation', async () => {

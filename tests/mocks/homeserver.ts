@@ -199,6 +199,86 @@ function isLoopback(url: URL): boolean {
   return ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
 }
 
+const eventMatch = (key: string, value: string) => ({kind: 'event_match', key, value});
+const sound = (value = 'default') => ({set_tweak: 'sound', value});
+const highlight = {set_tweak: 'highlight', value: true};
+const pushRule = (
+  ruleId: string,
+  actions: unknown[],
+  conditions: Record<string, unknown>[] = [],
+  enabled = true,
+) => ({rule_id: ruleId, default: true, enabled, actions, conditions});
+
+/** The stable server defaults used by Tuwunel through Ruma's Ruleset::server_default. */
+function defaultPushRules(userId: string, mutedRooms: ReadonlySet<string>) {
+  return {
+    global: {
+      override: [
+        pushRule('.m.rule.master', [], [], false),
+        pushRule('.m.rule.suppress_notices', [], [eventMatch('content.msgtype', 'm.notice')]),
+        pushRule('.m.rule.invite_for_me', ['notify', sound()], [
+          eventMatch('type', 'm.room.member'),
+          eventMatch('content.membership', 'invite'),
+          eventMatch('state_key', userId),
+        ]),
+        pushRule('.m.rule.member_event', [], [eventMatch('type', 'm.room.member')]),
+        pushRule(
+          '.m.rule.is_user_mention',
+          ['notify', sound(), highlight],
+          [
+            {
+              kind: 'event_property_contains',
+              key: 'content.m\\.mentions.user_ids',
+              value: userId,
+            },
+          ],
+        ),
+        pushRule('.m.rule.is_room_mention', ['notify', highlight], [
+          {kind: 'event_property_is', key: 'content.m\\.mentions.room', value: true},
+          {kind: 'sender_notification_permission', key: 'room'},
+        ]),
+        pushRule('.m.rule.tombstone', ['notify', highlight], [
+          eventMatch('type', 'm.room.tombstone'),
+          eventMatch('state_key', ''),
+        ]),
+        pushRule('.m.rule.reaction', [], [eventMatch('type', 'm.reaction')]),
+        pushRule('.m.rule.room.server_acl', [], [
+          eventMatch('type', 'm.room.server_acl'),
+          eventMatch('state_key', ''),
+        ]),
+        pushRule('.m.rule.suppress_edits', [], [
+          {
+            kind: 'event_property_is',
+            key: 'content.m\\.relates_to.rel_type',
+            value: 'm.replace',
+          },
+        ]),
+      ],
+      content: [] as unknown[],
+      room: [...mutedRooms].map((roomId) => ({
+        rule_id: roomId,
+        default: false,
+        enabled: true,
+        actions: ['dont_notify'],
+      })),
+      sender: [] as unknown[],
+      underride: [
+        pushRule('.m.rule.call', ['notify', sound('ring')], [eventMatch('type', 'm.call.invite')]),
+        pushRule('.m.rule.encrypted_room_one_to_one', ['notify', sound()], [
+          {kind: 'room_member_count', is: '2'},
+          eventMatch('type', 'm.room.encrypted'),
+        ]),
+        pushRule('.m.rule.room_one_to_one', ['notify', sound()], [
+          {kind: 'room_member_count', is: '2'},
+          eventMatch('type', 'm.room.message'),
+        ]),
+        pushRule('.m.rule.message', ['notify'], [eventMatch('type', 'm.room.message')]),
+        pushRule('.m.rule.encrypted', ['notify'], [eventMatch('type', 'm.room.encrypted')]),
+      ],
+    },
+  };
+}
+
 export function createMockHomeserver(options: MockHomeserverOptions) {
   const baseUrl = options.baseUrl;
   const userId = options.userId ?? '@alice:matrix.example.org';
@@ -241,6 +321,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   let eventCounter = 0;
   let clock = 1_750_000_000_000;
   const filters: Array<Record<string, unknown>> = [];
+  /** Rooms with a user-defined muting rule in the global push rules. */
+  const mutedRooms = new Set<string>();
   /** Last position at which each device was sent a member, scoped by room. */
   const lazyLoadedMembers = new Map<string, Map<string, number>>();
   /** Media by `server/id`. */
@@ -1613,7 +1695,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     }
     if (method === 'GET' && rest === '/sync') return syncResponse(request, url.searchParams);
     if (method === 'GET' && rest === '/pushrules/') {
-      return json(200, {global: {override: [], content: [], room: [], sender: [], underride: []}});
+      return json(200, defaultPushRules(userId, mutedRooms));
     }
     if (method === 'GET' && rest === '/capabilities') return json(200, {capabilities: {}});
     if (method === 'POST' && segments[0] === 'user' && segments[2] === 'filter') {
@@ -1981,6 +2063,15 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     /** Stores a medium for `mxc://<server>/<id>`. */
     addMedia(server: string, id: string, type: string, body: string) {
       media.set(`${server}/${id}`, {type, body});
+    },
+    /**
+     * Adds or removes a room-specific `dont_notify` push rule. Set this before
+     * the client starts, which loads `/pushrules/` before its first sync.
+     */
+    setRoomMuted(roomId: string, muted = true) {
+      roomById(roomId);
+      if (muted) mutedRooms.add(roomId);
+      else mutedRooms.delete(roomId);
     },
     /**
      * Sets and explicitly publishes the unread counter of a room. Unlike a
