@@ -330,6 +330,19 @@ test('notifications=false hides the indicator and makes no call even with a sess
   expect(homeserver.requests).toEqual([]);
 });
 
+test('includes invitations in the accessible unread label', async ({
+  page,
+  homeserver,
+}) => {
+  homeserver.addRoom({id: alpha, name: 'Alpha', unread: 2});
+  homeserver.addInvite({id: '!invite-one:x', name: 'One', inviter: bob});
+  await openHeader(page, homeserver);
+  await expect(count(page)).toHaveText('3');
+  await expect(
+    page.getByRole('button', {name: 'Chat, 3 unread', exact: true}),
+  ).toBeVisible();
+});
+
 test('supports keyboard opening and English accessible names for zero, one and many', async ({
   page,
   homeserver,
@@ -345,13 +358,13 @@ test('supports keyboard opening and English accessible names for zero, one and m
     unread: 1,
   });
   await expect(
-    page.getByRole('button', {name: 'Chat, 1 unread message', exact: true}),
+    page.getByRole('button', {name: 'Chat, 1 unread', exact: true}),
   ).toBeVisible();
   await expect(count(page)).toHaveText('1');
 
   homeserver.addEvent(alpha, {sender: bob, body: 'Two'});
   homeserver.addEvent(alpha, {sender: bob, body: 'Three'});
-  const button = page.getByRole('button', {name: 'Chat, 3 unread messages', exact: true});
+  const button = page.getByRole('button', {name: 'Chat, 3 unread', exact: true});
   await expect(button).toBeVisible();
 
   // The files link is the first tab stop, the header indicator the second.
@@ -368,14 +381,14 @@ test('supports keyboard opening and English accessible names for zero, one and m
   await expect(count(page)).toHaveCount(0);
 });
 
-test('uses German accessible names for many, one and zero unread messages', async ({
+test('uses German accessible names for many, one and zero', async ({
   page,
   homeserver,
 }) => {
   homeserver.addRoom({id: alpha, name: 'Alpha', unread: 3});
   await openHeader(page, homeserver, {lang: 'de'});
   await expect(
-    page.getByRole('button', {name: 'Chat, 3 ungelesene Nachrichten', exact: true}),
+    page.getByRole('button', {name: 'Chat, 3 ungelesen', exact: true}),
   ).toBeVisible();
 
   homeserver.readElsewhere(alpha);
@@ -384,7 +397,7 @@ test('uses German accessible names for many, one and zero unread messages', asyn
 
   homeserver.setUnread(alpha, 1);
   await expect(
-    page.getByRole('button', {name: 'Chat, 1 ungelesene Nachricht', exact: true}),
+    page.getByRole('button', {name: 'Chat, 1 ungelesen', exact: true}),
   ).toBeVisible();
   await expect(count(page)).toHaveText('1');
 });

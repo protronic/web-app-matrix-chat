@@ -1,10 +1,7 @@
 {
   "de": {
     "Chat": "Chat",
-    "Chat, %{count} unread message": [
-      "Chat, %{count} ungelesene Nachricht",
-      "Chat, %{count} ungelesene Nachrichten"
-    ],
+    "Chat, %{count} unread": "Chat, %{count} ungelesen",
     "New conversation": "Neue Unterhaltung",
     "Close": "Schließen",
     "Name or username": "Name oder Benutzername",
@@ -145,7 +142,7 @@
     "You were invited to a conversation": "Du wurdest zu einer Unterhaltung eingeladen",
     "Browser notifications": "Benachrichtigungen im Browser",
     "Browser notifications are not supported by this browser or this connection.": "Benachrichtigungen im Browser werden in diesem Browser oder über diese Verbindung nicht unterstützt.",
-    "Browser notifications are blocked. Allow them in the browser site settings: open the icon next to the address, then Site settings and Notifications.": "Benachrichtigungen im Browser sind blockiert. Erlaube sie in den Website-Einstellungen des Browsers: Öffne das Symbol neben der Adresse und dann „Website-Einstellungen“ und „Benachrichtigungen“.",
+    "Notifications are blocked for this site in the browser. Allow them in the browser settings for this site, for example via the icon next to the address, then turn this switch on again.": "Benachrichtigungen sind für diese Website im Browser blockiert. Erlaube sie in den Einstellungen des Browsers für diese Website, zum Beispiel über das Symbol neben der Adresse, und schalte diesen Schalter danach wieder ein.",
     "The browser notification request was closed without a decision. Browser notifications remain off.": "Die Abfrage für Benachrichtigungen im Browser wurde ohne Entscheidung geschlossen. Benachrichtigungen im Browser bleiben aus."
   }
 }
