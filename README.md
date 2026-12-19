@@ -4,8 +4,10 @@ OpenCloud-Web-Extension (App-Id `matrix-chat`), die einen Matrix-Chat in OpenClo
 Benutzer melden sich mit ihrem OpenCloud-Konto an, ohne ein Passwort einzugeben.
 
 **Stand:** Grundgerüst, Anmeldung, Raumliste, Verlauf, Schreiben, Direktnachrichten per Namenssuche,
-Chat-Tab für Projekt-Spaces, Dateiverweise, Symbol mit Zähler in der Kopfleiste und optionale
-Browser-Benachrichtigungen.
+Chat-Tab für Projekt-Spaces und Dateiverweise sind umgesetzt. „Schritt 4“ (Benachrichtigungen und
+Abschluss) ist ebenfalls umgesetzt: Abgleich im Hintergrund, Symbol mit Zähler in der Kopfleiste,
+optionale Browser-Benachrichtigungen, Lizenzdatei und Release-Zip. Die Abnahme am Demo-Stack steht
+aus (Issue #27, von einem Menschen).
 
 - Homeserver, Element Web und der Keycloak-Client kommen aus
   [protronic/opencloud-compose](https://github.com/protronic/opencloud-compose) (Verzeichnis
@@ -21,9 +23,16 @@ Browser-Benachrichtigungen.
   Neuladen und „Zurück“ ihn behalten.
 - **Symbol „Chat“ in der Kopfleiste:** Bei angemeldetem Benutzer, gültiger Konfiguration,
   aktivierter Option `notifications` und vorhandener Chat-Sitzung erscheint es rechts in der
-  Kopfleiste, auch außerhalb der Chat-Ansicht. Der Zähler summiert die Benachrichtigungen der Räume
-  und die Einladungen und zeigt über 99 „99+“; ohne Ungelesenes erscheint keine Zahl. Ein Klick
-  öffnet die Ansicht, bei genau einem Raum mit Ungelesenem diesen Raum.
+  Kopfleiste, auch außerhalb der Chat-Ansicht. Der Zähler summiert `notification_count` der
+  beigetretenen Räume (Spaces ausgenommen) und alle offenen Einladungen und zeigt über 99 „99+“;
+  bei einem Zählerstand von null erscheint keine Zahl. Ein Klick öffnet die Ansicht; bei genau
+  einem Raum mit Ungelesenem und keinen offenen Einladungen öffnet er diesen Raum direkt. Ohne
+  Chat-Sitzung erscheinen weder Symbol noch Anmeldefenster.
+- **Abgleich im Hintergrund ohne SDK:** Die App hält Zähler und Einladungen über `/sync` aktuell
+  und liefert Neuigkeiten für Browser-Benachrichtigungen. Der Abgleich im Hintergrund ruht,
+  solange die Chat-Ansicht, der Space-Tab oder der Dialog „Im Chat teilen“ geöffnet ist; danach
+  läuft er wieder. Je Tab ist höchstens ein `/sync`-Aufruf offen. Ohne Sitzung findet kein Aufruf
+  am Homeserver statt.
 - **Browser-Benachrichtigungen (opt-in):** Der Schalter „Benachrichtigungen im Browser“ in der
   Ansicht „Chat“ ist standardmäßig aus. Die Einstellung gilt je Browser und liegt unter
   `matrix-chat:browser-notifications` im `localStorage`; wirksam ist sie nur mit erteilter
@@ -31,9 +40,10 @@ Browser-Benachrichtigungen.
   erklärt die Ansicht. Neue fremde Nachrichten, die der Homeserver als Benachrichtigung zählt, und
   neue Einladungen lösen Benachrichtigungen aus; eigene Nachrichten und der im Vordergrund
   geöffnete Raum bleiben ausgenommen. Titel ist der Raum, der Text
-  „<Absender>: <Anfang des Textes>“ (120 Zeichen, reiner Text), bei Dateiverweisen
-  „Datei: <Name>“; Einladungen haben einen eigenen Text. Die Benachrichtigungen sind stumm.
-  Doppelte Anzeigen in zwei Tabs verhindern `tag`, Web Locks und ein kurzer `localStorage`-Eintrag.
+  „<Absender>: <Anfang des Textes>“ (höchstens 120 Zeichen, reiner Text), bei Dateiverweisen
+  „Datei: <Name>“ und bei Ordnerverweisen „Ordner: <Name>“; Einladungen haben einen eigenen Text.
+  Die Benachrichtigungen sind stumm. Doppelte Anzeigen in zwei Tabs sollen `tag`, Web Locks und
+  ein kurzer `localStorage`-Eintrag verhindern; ohne Web Locks ist dies nur ein Best-Effort-Abgleich.
   Ein Klick holt das Fenster nach vorn und öffnet den Raum, bei Einladungen die Ansicht ohne Raum.
 - **Tab „Chat“ für Projekt-Spaces** in der Seitenleiste von OpenCloud: Er erscheint für eine
   einzelne ausgewählte Ressource in einem Projekt-Space (Space, Ordner oder Datei), nicht in
@@ -131,8 +141,8 @@ matrix-chat:
     homeserverUrl: https://matrix.example.org
     # Optional: Adresse von Element Web für die Links „Element öffnen“
     elementWebUrl: https://chat.example.org
-    # Optional: Abgleich und Kopfleiste (Standard: an); false schaltet diese sowie Schalter und
-    # Browser-Benachrichtigungen ab
+    # Optional: Benachrichtigungsfunktionen (Standard: an); false schaltet Abgleich im
+    # Hintergrund, Symbol, Schalter und Browser-Benachrichtigungen ab
     notifications: true
 ```
 
@@ -140,10 +150,10 @@ matrix-chat:
 | --------------- | ------- | ----------------------------------------------------------------------------------------------------- |
 | `homeserverUrl` | ja      | Basisadresse des Homeservers. Von dort lädt die App die Endpunkte der Anmeldung (`auth_metadata`).    |
 | `elementWebUrl` | nein    | Basisadresse von Element Web. Ohne sie zeigt die App keine Links nach Element.                         |
-| `notifications` | nein    | Hintergrund-Abgleich und Anzeige in der Kopfleiste (Standard: an). `false` schaltet beides ab. |
+| `notifications` | nein    | Abgleich im Hintergrund, Symbol, Schalter und Browser-Benachrichtigungen (Standard: an).              |
 
-`notifications: false` schaltet neben Hintergrund-Abgleich und Kopfleiste auch den Schalter und alle
-Browser-Benachrichtigungen ab.
+`notifications: false` (boolesch oder als Zeichenkette) schaltet den Abgleich im Hintergrund, das
+Symbol in der Kopfleiste, den Schalter und alle Browser-Benachrichtigungen ab.
 
 Regeln für beide Adressen (`src/config.ts`):
 
@@ -231,11 +241,16 @@ sich die App dort selbst (ohne Secret).
   und Umfragen erscheinen weiterhin als einzeiliger Hinweis („wird hier nicht angezeigt“).
 - **Grenzen der Browser-Benachrichtigungen:** Sie funktionieren nur, solange OpenCloud in einem
   Browser-Tab geöffnet ist; bei geschlossenem Browser gibt es keinen Push, ein Service Worker wird
-  nicht verwendet. Es gibt keinen Ton, Einstellungen je Raum bleiben Element Web überlassen. Auf
-  Chrome für Android wirft `new Notification` ohne Service Worker eine Ausnahme, daher gibt es dort
-  keine Benachrichtigungen. In unsicherem Kontext (`http`) ist die API nicht unterstützt. Die
-  Erlaubnis gilt je Ursprung und damit für ganz OpenCloud. Sind zwei Tabs offen und der Raum im
-  Vordergrund-Tab geöffnet, kann der andere Tab in seltenen Wettläufen trotzdem melden.
+  nicht verwendet. Dafür verweist die App auf Element Web. Es gibt keinen Ton, Einstellungen je Raum
+  bleiben Element Web überlassen. Auf Chrome für Android wirft `new Notification` ohne Service
+  Worker eine Ausnahme, daher gibt es dort keine Benachrichtigungen. In unsicherem Kontext (`http`)
+  ist die API nicht unterstützt. Die Erlaubnis gilt je Ursprung und damit für ganz OpenCloud. Sind
+  zwei Tabs offen und der Raum im Vordergrund-Tab geöffnet, kann der andere Tab in seltenen
+  Wettläufen trotzdem melden.
+- **Glocke von OpenCloud nicht benutzt:** Die App verwendet die Benachrichtigungsanzeige von
+  OpenCloud nicht. Eine zentrale Anzeige über die Glocke bräuchte einen Dienst auf dem Server.
+- **Kein Kopfleisten-Symbol im Embed-Modus:** Dort fehlt der Erweiterungspunkt
+  `app.runtime.header.right`.
 - **Keine Räume für Freigaben oder persönliche Spaces.**
 - **Verlassen des Space:** Wer den Space verlässt, bleibt im Raum, bis ein Moderator den Tab
   öffnet.
@@ -289,6 +304,7 @@ opencloud-compose. Abhängigkeiten stehen mit exakter Version in `package.json` 
 | `pnpm install`                       | Abhängigkeiten installieren (im CI `pnpm install --frozen-lockfile`)               |
 | `pnpm run check`                     | Build nach `dist/web`, Typprüfung und Unit-Tests                                   |
 | `pnpm run build`                     | nur der Build, mit Selbstprüfung (`scripts/check-build.mjs`)                       |
+| `pnpm run release:zip`               | Build und geprüftes Release-Zip nach `dist/`                                       |
 | `pnpm run check:types`               | nur die Typprüfung (`vue-tsc`)                                                     |
 | `pnpm run test`                      | nur die Unit-Tests (Vitest, `tests/unit/`)                                         |
 | `pnpm run test:harness`              | Browser-Test im Harness (Playwright)                                               |
@@ -297,6 +313,29 @@ opencloud-compose. Abhängigkeiten stehen mit exakter Version in `package.json` 
 
 Der Build prüft sich selbst: kein WASM, kein Krypto-Code, matrix-js-sdk (45.3.0) nur im eigenen
 Chunk `sdk-*.mjs`, der erst beim Öffnen des Chats geladen wird.
+
+### Lizenzdatei und Release-Zip
+
+`third-party-licenses.ts` ist als Vite-Plugin in `vite.config.ts` eingehängt. In `generateBundle`
+sammelt es die tatsächlich gebündelten npm-Pakete und schreibt
+`dist/web/THIRD-PARTY-LICENSES.txt`. Der Kopf enthält die maschinenlesbare Liste
+„Bundled packages (N):“ (`- name@version`); danach folgen je Paket `Package`, `Version`, `License`,
+`Source` und der Lizenztext. Fehlender Lizenztext bricht den Build ab, ein fehlendes Feld `license`
+ergibt `NOASSERTION`. Nicht gebündelte Pakete, insbesondere das Krypto-Paket, erscheinen nicht.
+
+`scripts/check-build.mjs` prüft, dass die Datei vorhanden und nicht leer ist, der Eintrag
+`Package: matrix-js-sdk` die Version aus `package.json` nennt und die Apache License 2.0 mit ihrem
+Text enthalten ist. Jeder Eintrag braucht Version, Lizenz, Quelle und nicht leeren Text; die Liste
+„Bundled packages“ muss mit den Einträgen übereinstimmen.
+
+`pnpm run release:zip` führt den Build aus und schreibt ohne das Systemprogramm `zip` das Archiv
+`dist/matrix-chat-<version>.zip`. Es enthält genau einen obersten Ordner `matrix-chat/` mit dem
+vollständigen Inhalt von `dist/web`, also unter anderem `manifest.json`, die Einstiegsdatei,
+`signin-callback.html`, `THIRD-PARTY-LICENSES.txt` und die Chunks. Das Skript liest das
+Inhaltsverzeichnis wieder ein und prüft es; ausgegeben werden Pfad, Größe und SHA-256. Es wird kein
+Release angelegt.
+
+Zur manuellen Installation das Zip in das Apps-Verzeichnis von OpenCloud entpacken.
 
 ### Browser-Test und Harness
 
@@ -315,7 +354,8 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
 - `runtime.ts` bildet die Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des
   Themes, Router mit der Route im Fragment.
 - Optionen in der Query der Seite: `lang`, `theme=dark`, `homeserverUrl`, `elementWebUrl`, `user`,
-  `searchMinLength`, `notifications=false`, `panel=header`. Die Option `panel=header` zeigt eine
+  `searchMinLength`, `notifications=false`, `panel=header`. `notifications=false` schaltet im
+  Harness Kopfleiste und Abgleich im Hintergrund ab. Die Option `panel=header` zeigt eine
   nachgebildete Kopfleiste mit Platzhalter-Route `#/harness-files`; die Chat-Ansicht bleibt über
   ihre Route erreichbar. Weitere Optionen für den Tab und den Dialog „Im Chat teilen“ siehe
   `runtime.ts`.
@@ -337,9 +377,11 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
   Tab bildet `index.html` den scrollenden Sidebar-Body von OpenCloud Web 9.0.0 mit fester Höhe,
   Padding und den Flex-Wrappern ohne feste Höhe nach. `tests/harness/space-layout.spec.ts` prüft
   dadurch auch langen Verlauf, asynchrone Dateikarten, neue Nachrichten und Größenänderungen. Die
-  Kopfleiste prüft `tests/harness/header.spec.ts`. Die übrigen Browser-Tests in `tests/harness/`
-  prüfen Dateikarten und das Teilen; das Anhängen im Schreibfeld prüft
-  `tests/harness/attach.spec.ts`.
+  Kopfleiste prüft `tests/harness/header.spec.ts`. `tests/harness/notificationApi.ts` bildet die
+  Notification API per `addInitScript` samt Erlaubnis, Fokus und Sichtbarkeit nach;
+  `tests/harness/notifications.spec.ts` prüft damit die Browser-Benachrichtigungen. Die übrigen
+  Browser-Tests in `tests/harness/` prüfen Dateikarten und das Teilen; das Anhängen im Schreibfeld
+  prüft `tests/harness/attach.spec.ts`.
 - Gemeinsame Regeln aller Browser-Tests (`fixtures.ts`): keine Anfragen an fremde Server, keine
   Fehler in der Konsole.
 
@@ -444,28 +486,41 @@ Demo-Stack von opencloud-compose zu prüfen:
       eigene Namen verwenden ihre Mitglieder oder „Raum ohne Namen“, auch nach dem Neuladen. Der
       Hinweis auf ein Gegenüber ohne Konto bleibt ebenfalls erhalten.
 
-**Kopfleiste und Hintergrund-Abgleich**
+**Kopfleiste und Abgleich im Hintergrund**
 
 - [ ] Platz und Aussehen des Symbols in der echten Kopfleiste stimmen im hellen und dunklen Thema
       sowie in schmalen Fenstern.
-- [ ] Das Symbol ist in Dateien, Admin-Einstellungen und anderen Apps sichtbar; ohne Chat-Sitzung
-      und bei `notifications: false` erscheint es nicht.
-- [ ] Ein Klick öffnet die Chat-Ansicht; ist genau ein Raum ungelesen, öffnet er diesen direkt.
-- [ ] Die Zahl der offenen Aufrufe am Homeserver wurde bei Hintergrund-Abgleich, geöffneter
-      Chat-Ansicht und mehreren Browser-Tabs geprüft.
+- [ ] Der Zähler stimmt bei echten Nachrichten von Tuwunel: Er summiert `notification_count` und
+      offene Einladungen und zeigt über 99 „99+“.
+- [ ] Das Symbol ist in Dateien, Admin-Einstellungen und anderen Apps sichtbar; bei
+      `notifications: false` erscheint es nicht.
+- [ ] Ein Klick öffnet die Chat-Ansicht; ist genau ein Raum ungelesen und keine Einladung offen,
+      öffnet er diesen Raum direkt.
+- [ ] Ohne Chat-Sitzung und nach „Abmelden“ erscheinen kein Symbol und kein Anmeldefenster. Nach
+      „Abmelden“ stoppt der Abgleich im Hintergrund, ohne Sitzung findet kein Aufruf am Homeserver
+      statt.
+- [ ] Solange Chat-Ansicht, Space-Tab oder Dialog „Im Chat teilen“ geöffnet sind, ruht der Abgleich
+      im Hintergrund; nach dem Schließen läuft er wieder. Über diese Zustände und mit mehreren
+      Browser-Tabs hinweg ist höchstens ein `/sync`-Aufruf je Tab offen.
 
 **Browser-Benachrichtigungen**
 
 - [ ] Der Schalter ist standardmäßig aus; `notifications: false` blendet ihn aus und unterdrückt
       Benachrichtigungen.
-- [ ] In Chrome und Firefox fragt das Einschalten die Erlaubnis ab und echte Benachrichtigungen
-      erscheinen für neue Nachrichten und Einladungen.
+- [ ] In Chrome und Firefox fragt das Einschalten die Erlaubnis ab; echte Benachrichtigungen
+      erscheinen für neue Nachrichten und Einladungen. Ein Klick holt das Fenster nach vorn,
+      schließt die Benachrichtigung und öffnet den Raum; bei einer Einladung öffnet er die Ansicht
+      ohne Raum.
 - [ ] Eine verweigerte Erlaubnis wird erklärt; nach erneuter Erlaubnis in den Browser-Einstellungen
       funktionieren die Benachrichtigungen wieder.
-- [ ] Ein Klick holt das Fenster nach vorn, schließt die Benachrichtigung und öffnet den Raum; bei
-      einer Einladung öffnet er die Ansicht ohne Raum.
 - [ ] Bei zwei offenen Tabs erscheint dieselbe Benachrichtigung nur einmal.
 - [ ] Das Betriebssystem spielt bei den stumm geschalteten Benachrichtigungen keinen Ton ab.
+
+**Lizenzdatei und Release-Zip**
+
+- [ ] `https://<OpenCloud-Host>/assets/apps/matrix-chat/THIRD-PARTY-LICENSES.txt` ist abrufbar.
+- [ ] Die Installation aus dem Zip funktioniert in einem echten OpenCloud.
+- [ ] Die Lizenzangaben sind vollständig und richtig; die enthaltenen Lizenztexte wurden geprüft.
 
 **Direktnachrichten**
 

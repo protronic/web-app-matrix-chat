@@ -144,8 +144,8 @@
     "%{name} invited you to a conversation": "%{name} hat dich zu einer Unterhaltung eingeladen",
     "You were invited to a conversation": "Du wurdest zu einer Unterhaltung eingeladen",
     "Browser notifications": "Benachrichtigungen im Browser",
-    "Browser notifications are not supported by this browser or this connection.": "Browser-Benachrichtigungen werden von diesem Browser oder dieser Verbindung nicht unterstützt.",
-    "Browser notifications are blocked. Allow them in the browser site settings: open the icon next to the address, then Site settings and Notifications.": "Browser-Benachrichtigungen sind blockiert. Erlaube sie in den Website-Einstellungen des Browsers: Öffne das Symbol neben der Adresse und dann „Website-Einstellungen“ und „Benachrichtigungen“.",
-    "The browser notification request was closed without a decision. Browser notifications remain off.": "Die Abfrage für Browser-Benachrichtigungen wurde ohne Entscheidung geschlossen. Browser-Benachrichtigungen bleiben aus."
+    "Browser notifications are not supported by this browser or this connection.": "Benachrichtigungen im Browser werden in diesem Browser oder über diese Verbindung nicht unterstützt.",
+    "Browser notifications are blocked. Allow them in the browser site settings: open the icon next to the address, then Site settings and Notifications.": "Benachrichtigungen im Browser sind blockiert. Erlaube sie in den Website-Einstellungen des Browsers: Öffne das Symbol neben der Adresse und dann „Website-Einstellungen“ und „Benachrichtigungen“.",
+    "The browser notification request was closed without a decision. Browser notifications remain off.": "Die Abfrage für Benachrichtigungen im Browser wurde ohne Entscheidung geschlossen. Benachrichtigungen im Browser bleiben aus."
   }
 }

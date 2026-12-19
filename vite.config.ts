@@ -2,6 +2,7 @@ import {fileURLToPath} from 'node:url';
 import {defineConfig} from '@opencloud-eu/extension-sdk';
 import type {Plugin} from 'vite';
 import {appId} from './src/app.ts';
+import {thirdPartyLicenses} from './third-party-licenses.ts';
 
 const noCrypto = fileURLToPath(new URL('./src/matrix/no-crypto.ts', import.meta.url));
 
@@ -26,7 +27,7 @@ function withoutCrypto(): Plugin {
 
 export default defineConfig({
   name: appId,
-  plugins: [withoutCrypto()],
+  plugins: [withoutCrypto(), thirdPartyLicenses()],
   build: {
     outDir: 'dist/web',
     emptyOutDir: true,
