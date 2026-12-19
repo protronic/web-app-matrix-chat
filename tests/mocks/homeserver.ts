@@ -16,10 +16,12 @@ import {createHash} from 'node:crypto';
  * The sync model follows Tuwunel 2.1.1 where the chat and the notification
  * poller need it: timeline and state filters are exact type matches, invites
  * and leaves are incremental, and unread counters are optional deltas rather
- * than values repeated in every response. A read receipt advances a separate
- * notification cursor and wakes long polls. `readElsewhere` models another
- * client without adding a request to the log; `openSyncs` and `maxOpenSyncs`
- * expose the number of requests currently inside `respond`.
+ * than values repeated in every response. Thread counters stay per root when
+ * the filter opts in and otherwise fold into the room total. A read receipt
+ * advances a separate notification cursor and wakes long polls; `/receipt`
+ * also accepts `thread_id`, while `/read_markers` resets every thread.
+ * `readElsewhere` models another client without adding a request to the log;
+ * `openSyncs` and `maxOpenSyncs` expose the number of requests inside `respond`.
  *
  * Unit tests use it as `fetch`, the harness answers the requests of the
  * browser with it.
@@ -147,6 +149,10 @@ type MockRoom = {
   joinPending: boolean;
   unread: number;
   highlight: number;
+  /** Unread notifications per thread root, kept separate like Tuwunel's rows. */
+  threadUnread: Map<string, number>;
+  /** Last read position per thread root, used to publish incremental zeroes. */
+  threadNotificationReadAt: Map<string, number>;
   /** Stream position of the last change of membership, counter or receipts. */
   changedAt: number;
   /** Position at which this invitation became visible to the user. */
@@ -162,7 +168,13 @@ type MockRoom = {
    */
   unreadPublishedAt?: number;
   /** Event the user has read up to, with the stream position of the receipt. */
-  readUpTo?: {eventId: string; at: number; receiptType?: 'm.read' | 'm.read.private'};
+  readUpTo?: {
+    eventId: string;
+    at: number;
+    receiptType?: 'm.read' | 'm.read.private';
+    /** Missing means an unthreaded receipt; "main" and root ids are threaded. */
+    threadId?: string;
+  };
 };
 
 type Device = {userId: string; deviceId: string; accessToken: string; refreshToken: string};
@@ -584,6 +596,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       joinPending: false,
       unread: input.unread ?? 0,
       highlight: input.highlight ?? 0,
+      threadUnread: new Map(),
+      threadNotificationReadAt: new Map(),
       changedAt: 0,
       inviteAt: 0,
     };
@@ -765,6 +779,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       joinPending: false,
       unread: 0,
       highlight: 0,
+      threadUnread: new Map(),
+      threadNotificationReadAt: new Map(),
       changedAt: 0,
       inviteAt: 0,
     };
@@ -780,23 +796,39 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     changed();
   }
 
+  /** Thread root of a message relation, if the event belongs to a thread. */
+  function threadRoot(event: MockEvent): string | null {
+    const relation = asRecord(event.content['m.relates_to']);
+    return relation.rel_type === 'm.thread' && typeof relation.event_id === 'string'
+      ? relation.event_id
+      : null;
+  }
+
   /**
    * Adds an event to a room, as if somebody had sent it. A message of another
    * user counts as unread, except for notices under the default push rules.
+   * Tuwunel stores thread notifications separately from the main-room rows.
    */
   function addEvent(roomId: string, input: MockEventInput): MockEvent {
     const room = rooms.get(roomId);
     if (!room) throw new Error(`the mock has no room ${roomId}`);
     const event = append(room, input);
     const notice = event.content.msgtype === 'm.notice';
+    const threadRootId = threadRoot(event);
     if (event.sender === userId) {
       // Tuwunel stages the sender's own read with the event: no new notification
       // and an explicit reset of counters which were already present.
       room.notificationReadAt = stream;
       room.unread = 0;
       room.highlight = 0;
+      room.threadUnread.clear();
+      room.threadNotificationReadAt.clear();
     } else if (!notice && event.state_key === undefined) {
-      room.unread += 1;
+      if (threadRootId) {
+        room.threadUnread.set(threadRootId, (room.threadUnread.get(threadRootId) ?? 0) + 1);
+      } else {
+        room.unread += 1;
+      }
     }
     room.changedAt = stream;
     changed();
@@ -976,6 +1008,7 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
   };
   type EventFilter = LazyLoadFilter & {
     limit?: unknown;
+    unread_thread_notifications?: unknown;
     types?: unknown;
     not_types?: unknown;
     rooms?: unknown;
@@ -1196,7 +1229,16 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         const receiptType = room.readUpTo.receiptType ?? 'm.read';
         ephemeral.push({
           type: 'm.receipt',
-          content: {[room.readUpTo.eventId]: {[receiptType]: {[userId]: {ts: clock}}}},
+          content: {
+            [room.readUpTo.eventId]: {
+              [receiptType]: {
+                [userId]: {
+                  ts: clock,
+                  ...(room.readUpTo.threadId ? {thread_id: room.readUpTo.threadId} : {}),
+                },
+              },
+            },
+          },
         });
       }
 
@@ -1293,27 +1335,61 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         room.notificationReadAt !== undefined && room.notificationReadAt > (since ?? 0);
       const readInWindow =
         since !== null && readAfterSince && room.notificationReadAt! <= nextBatch;
+      const threadReadAfterSince = [...room.threadNotificationReadAt.values()].some(
+        (at) => at > (since ?? 0),
+      );
+      const threadReadInWindow =
+        since !== null &&
+        [...room.threadNotificationReadAt.values()].some((at) => at > since && at <= nextBatch);
       const published =
         room.unreadPublishedAt !== undefined &&
         (initial || room.unreadPublishedAt > (since ?? 0)) &&
         room.unreadPublishedAt <= nextBatch;
       const busy = limit > 0 && rawTimeline.length > 0;
-      const sendCounts = published || busy || readInWindow || (initial && limit > 0);
-      const sendZero = published || readAfterSince || (initial && limit > 0);
+      const sendCounts =
+        published || busy || readInWindow || threadReadInWindow || (initial && limit > 0);
+      const sendZero =
+        published || readAfterSince || threadReadAfterSince || (initial && limit > 0);
+      const wantThreadUnread = filter.timeline?.unread_thread_notifications === true;
+      const threadTotal = [...room.threadUnread.values()].reduce((sum, count) => sum + count, 0);
+      const roomTotal = room.unread + (wantThreadUnread ? 0 : threadTotal);
       const unread: Record<string, number> = {};
       if (sendCounts) {
-        if (room.unread !== 0 || sendZero) unread.notification_count = room.unread;
+        if (roomTotal !== 0 || sendZero) unread.notification_count = roomTotal;
         if (room.highlight !== 0 || sendZero) unread.highlight_count = room.highlight;
       }
 
-      const hasUpdate =
+      const hasRoomUpdate =
         hasTimeline ||
         visibleStateBefore.length > 0 ||
         visibleStateAfter.length > 0 ||
         ephemeral.length > 0 ||
         Object.keys(unread).length > 0 ||
         includeSummary;
-      if (!hasUpdate) continue;
+      const threadZeroAdmitted = new Map<string, boolean>(
+        [...room.threadUnread.keys()].map((root) => {
+          const readAt = room.threadNotificationReadAt.get(root);
+          return [
+            root,
+            initial ||
+              busy ||
+              (readAt !== undefined && readAt > (since ?? 0) && readAt <= nextBatch),
+          ] as const;
+        }),
+      );
+      const sendThreads =
+        wantThreadUnread &&
+        (hasRoomUpdate || [...threadZeroAdmitted.values()].some((admitted) => admitted));
+      const threadUnread: Record<string, {notification_count: number; highlight_count: number}> = {};
+      if (sendThreads) {
+        for (const [root, count] of room.threadUnread) {
+          if (count !== 0 || threadZeroAdmitted.get(root)) {
+            threadUnread[root] = {notification_count: count, highlight_count: 0};
+          }
+        }
+      }
+
+      if (!hasRoomUpdate && Object.keys(threadUnread).length === 0) continue;
       join[room.id] = {
         timeline,
         ...(stateAfterField
@@ -1322,6 +1398,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         ephemeral: {events: ephemeral},
         account_data: {events: []},
         ...(Object.keys(unread).length > 0 ? {unread_notifications: unread} : {}),
+        ...(Object.keys(threadUnread).length > 0
+          ? {unread_thread_notifications: threadUnread}
+          : {}),
         ...(includeSummary ? {summary: roomSummary(room)} : {}),
       };
       room.joinPending = false;
@@ -1396,8 +1475,9 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     eventId: string | undefined,
     receiptType: 'm.read' | 'm.read.private' = 'm.read',
     force = false,
+    threadId?: string,
   ): void {
-    if (!force && eventId && room.readUpTo) {
+    if (!force && eventId && room.readUpTo && room.readUpTo.threadId === threadId) {
       const previous = room.events.findIndex((event) => event.event_id === room.readUpTo?.eventId);
       const incoming = room.events.findIndex((event) => event.event_id === eventId);
       // Tuwunel allocates no new stream position for a receipt which does not
@@ -1415,11 +1495,22 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         eventId,
         at,
         ...(receiptType === 'm.read' ? {} : {receiptType}),
+        ...(threadId ? {threadId} : {}),
       };
     }
-    room.notificationReadAt = at;
-    room.unread = 0;
-    room.highlight = 0;
+    if (threadId === undefined || threadId === 'main') {
+      room.notificationReadAt = at;
+      room.unread = 0;
+      room.highlight = 0;
+    }
+    if (threadId === undefined) {
+      // `/read_markers` is unthreaded and clears the room and every thread.
+      room.threadUnread.clear();
+      room.threadNotificationReadAt.clear();
+    } else if (threadId !== 'main' && eventId !== threadId) {
+      room.threadUnread.set(threadId, 0);
+      room.threadNotificationReadAt.set(threadId, at);
+    }
     room.changedAt = at;
     changed();
   }
@@ -1877,6 +1968,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
         room.notificationReadAt = stream;
         room.unread = 0;
         room.highlight = 0;
+        room.threadUnread.clear();
+        room.threadNotificationReadAt.clear();
       }
       room.changedAt = stream;
       changed();
@@ -1897,7 +1990,15 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       return json(200, {});
     }
     if (method === 'POST' && action === 'receipt') {
-      markRead(room, segments[4], segments[3] === 'm.read.private' ? 'm.read.private' : 'm.read');
+      const body = parseBody(request);
+      const threadId = typeof body.thread_id === 'string' ? body.thread_id : undefined;
+      markRead(
+        room,
+        segments[4],
+        segments[3] === 'm.read.private' ? 'm.read.private' : 'm.read',
+        false,
+        threadId,
+      );
       return json(200, {});
     }
     return null;

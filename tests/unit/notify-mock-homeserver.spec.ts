@@ -175,6 +175,20 @@ async function membership(context: Context, roomId: string, action: 'join' | 'le
   expect(response.status).toBe(200);
 }
 
+async function markRead(context: Context, roomId: string, eventId: string): Promise<void> {
+  const accessToken = readSession(context.storage)?.accessToken;
+  expect(accessToken).toBeDefined();
+  const response = await context.homeserver.fetch(
+    `${homeserverUrl}/_matrix/client/v3/rooms/${encodeURIComponent(roomId)}/read_markers`,
+    {
+      method: 'POST',
+      headers: {Authorization: `Bearer ${accessToken}`},
+      body: JSON.stringify({'m.fully_read': eventId, 'm.read': eventId}),
+    },
+  );
+  expect(response.status).toBe(200);
+}
+
 function authorization(request: MockRequest): string | undefined {
   const headers = request.headers ?? {};
   const name = Object.keys(headers).find((key) => key.toLowerCase() === 'authorization');
@@ -302,6 +316,54 @@ describe('background sync against the mock homeserver', () => {
       readSession(context.storage)?.accessToken,
       readSession(context.storage)?.refreshToken,
     ]);
+  });
+
+  it('keeps the background counter at zero after reading a thread message', async () => {
+    const context = setup();
+    const {homeserver} = context;
+    homeserver.addRoom({
+      id: alpha,
+      name: 'Alpha',
+      members: {[bob]: 'Bob'},
+      events: [{sender: bob, body: 'Thread root'}],
+    });
+    const rootId = homeserver.rooms.get(alpha)!.events.at(-1)!.event_id;
+    const thread = homeserver.addEvent(alpha, {
+      sender: bob,
+      content: {
+        msgtype: 'm.text',
+        body: 'im Thread',
+        'm.relates_to': {
+          rel_type: 'm.thread',
+          event_id: rootId,
+          is_falling_back: true,
+          'm.in_reply_to': {event_id: rootId},
+        },
+      },
+    });
+    const background = context.start();
+    const initial = await waitForState(
+      background,
+      (state) => state.ready && state.total === 1,
+    );
+    expect(initial.counts.rooms.get(alpha)).toBe(1);
+    expect(initial.singleUnreadRoomId).toBe(alpha);
+
+    await markRead(context, alpha, thread.event_id);
+    await nextRound(context);
+    const read = await waitForState(
+      background,
+      (state) => state.ready && state.total === 0,
+    );
+    expect(read.counts.rooms.get(alpha)).toBe(0);
+    expect(read.singleUnreadRoomId).toBeNull();
+
+    // A quiet answer omits the counter and must leave the known zero unchanged.
+    await nextRound(context);
+    await vi.waitFor(() => expect(homeserver.openSyncs()).toBe(1), {interval: 5});
+    await vi.waitFor(() => expect(homeserver.openSyncs()).toBe(0), {interval: 5});
+    await flush();
+    expect(background.state.getSnapshot().total).toBe(0);
   });
 
   it('renews an unknown access token once and continues with the renewed session', async () => {

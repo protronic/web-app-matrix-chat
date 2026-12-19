@@ -126,6 +126,48 @@ function until(
   });
 }
 
+/**
+ * Calls `markRead` after every state change, like the open history does. The
+ * hard limit turns a microtask loop into a test failure instead of starving
+ * the test runner's timers.
+ */
+function driveMarkRead(client: ChatClient, limit = 20) {
+  let calls = 0;
+  let updates = 0;
+  let active = true;
+  let exceed!: () => void;
+  const exceeded = new Promise<'exceeded'>((resolve) => {
+    exceed = () => resolve('exceeded');
+  });
+  const unsubscribe = client.state.subscribe(() => {
+    if (!active) return;
+    updates += 1;
+    calls += 1;
+    if (calls > limit) {
+      active = false;
+      unsubscribe();
+      exceed();
+      return;
+    }
+    client.markRead();
+  });
+
+  return async (waitMs = 100) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settled = new Promise<'settled'>((resolve) => {
+      timer = setTimeout(() => resolve('settled'), waitMs);
+    });
+    const result = await Promise.race([settled, exceeded]);
+    active = false;
+    unsubscribe();
+    if (timer) clearTimeout(timer);
+    if (result === 'exceeded') {
+      throw new Error(`markRead did not settle after ${limit} calls and ${updates} store updates`);
+    }
+    return {calls, updates};
+  };
+}
+
 const ready = (client: ChatClient) => until(client, (state) => state.connection === 'ready');
 const texts = (state: ChatState) => state.timeline?.messages.map((message) => message.text);
 /** The latest message of the history has this text and the homeserver has taken it. */
@@ -165,6 +207,32 @@ const memberRequests = (homeserver: MockHomeserver, roomId?: string) =>
     return roomId
       ? path.endsWith(`/rooms/${roomId}/members`)
       : /\/rooms\/[^/]+\/members$/.test(path);
+  });
+
+function threadContent(rootId: string, replyTo = rootId, fallingBack = true, body = 'im Thread') {
+  return {
+    msgtype: 'm.text',
+    body,
+    'm.relates_to': {
+      rel_type: 'm.thread',
+      event_id: rootId,
+      is_falling_back: fallingBack,
+      'm.in_reply_to': {event_id: replyTo},
+    },
+  };
+}
+
+/** Read-marker and receipt requests, optionally only those acknowledging one event. */
+const readRequests = (homeserver: MockHomeserver, eventId?: string) =>
+  homeserver.requests.filter((request) => {
+    if (request.method !== 'POST') return false;
+    const path = decodeURIComponent(new URL(request.url).pathname);
+    if (path.endsWith('/read_markers')) {
+      if (!eventId) return true;
+      const body = JSON.parse(request.body ?? '{}') as Record<string, unknown>;
+      return [body['m.fully_read'], body['m.read'], body['m.read.private']].includes(eventId);
+    }
+    return /\/receipt\/[^/]+\//.test(path) && (!eventId || path.endsWith(`/${eventId}`));
   });
 
 describe('connection', () => {
@@ -1668,6 +1736,219 @@ describe('read marker', () => {
         homeserver.requests.filter((request) => request.url.endsWith('/read_markers')),
       ).toHaveLength(2),
     );
+  });
+
+  it('settles when another user sends a thread message to the open room', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: others,
+      events: [{sender: bob, body: 'Thread root'}],
+      unread: 1,
+    });
+    const rootId = homeserver.rooms.get('!a:x').events.at(-1).event_id;
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    client.markRead();
+    await vi.waitFor(() =>
+      expect(homeserver.rooms.get('!a:x').readUpTo?.eventId).toBe(rootId),
+    );
+    const settle = driveMarkRead(client);
+
+    const thread = homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: threadContent(rootId),
+    });
+    await until(client, (state) => texts(state)?.at(-1) === 'im Thread');
+    const {calls} = await settle();
+
+    expect(calls).toBeLessThanOrEqual(20);
+    expect(client.state.getSnapshot().timeline?.messages.at(-1)).toMatchObject({
+      id: thread.event_id,
+      text: 'im Thread',
+      kind: 'text',
+      own: false,
+    });
+    expect(readRequests(homeserver, thread.event_id)).toHaveLength(1);
+  });
+
+  it('settles when opening a room whose latest message is a thread reply', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: others,
+      events: [{sender: bob, body: 'Thread root'}],
+    });
+    const rootId = homeserver.rooms.get('!a:x').events.at(-1).event_id;
+    const thread = homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: threadContent(rootId),
+    });
+    const client = start();
+    const initial = await ready(client);
+    expect(initial.rooms[0].unreadCount).toBe(1);
+    const settle = driveMarkRead(client);
+    client.selectRoom('!a:x');
+    await until(client, (state) => texts(state)?.at(-1) === 'im Thread');
+    const {calls} = await settle();
+
+    expect(calls).toBeLessThanOrEqual(20);
+    expect(client.state.getSnapshot().timeline?.messages.at(-1)).toMatchObject({
+      id: thread.event_id,
+      text: 'im Thread',
+      kind: 'text',
+    });
+    expect(readRequests(homeserver, thread.event_id)).toHaveLength(1);
+    expect(client.state.getSnapshot().rooms[0].unreadCount).toBe(0);
+  });
+
+  it('settles for a real thread reply arriving in the open room', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: others,
+      events: [{sender: bob, body: 'Thread root'}],
+    });
+    const rootId = homeserver.rooms.get('!a:x').events.at(-1).event_id;
+    const first = homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: threadContent(rootId, rootId, true, 'First thread reply'),
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    client.markRead();
+    await vi.waitFor(() =>
+      expect(homeserver.rooms.get('!a:x').readUpTo?.eventId).toBe(first.event_id),
+    );
+    const settle = driveMarkRead(client);
+
+    const reply = homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: threadContent(rootId, first.event_id, false, 'Real thread reply'),
+    });
+    await until(client, (state) => texts(state)?.at(-1) === 'Real thread reply');
+    await settle();
+
+    expect(client.state.getSnapshot().timeline?.messages.at(-1)).toMatchObject({
+      id: reply.event_id,
+      text: 'Real thread reply',
+      kind: 'text',
+      own: false,
+    });
+    expect(readRequests(homeserver, reply.event_id)).toHaveLength(1);
+  });
+
+  it('settles when a real thread reply is already in the opened history', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: others,
+      events: [{sender: bob, body: 'Thread root'}],
+    });
+    const rootId = homeserver.rooms.get('!a:x').events.at(-1).event_id;
+    const first = homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: threadContent(rootId, rootId, true, 'First thread reply'),
+    });
+    const reply = homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: threadContent(rootId, first.event_id, false, 'Real thread reply'),
+    });
+    const client = start();
+    await ready(client);
+    const settle = driveMarkRead(client);
+    client.selectRoom('!a:x');
+    await until(client, (state) => texts(state)?.at(-1) === 'Real thread reply');
+    await settle();
+
+    expect(client.state.getSnapshot().timeline?.messages.at(-1)).toMatchObject({
+      id: reply.event_id,
+      text: 'Real thread reply',
+      kind: 'text',
+    });
+    expect(readRequests(homeserver, reply.event_id)).toHaveLength(1);
+  });
+
+  it('sends once and does not refresh when the SDK always considers the event unread', async () => {
+    const {Room} = await import('matrix-js-sdk/lib/models/room.js');
+    const readSpy = vi.spyOn(Room.prototype, 'hasUserReadEvent').mockReturnValue(false);
+    try {
+      const {homeserver, start} = setup();
+      homeserver.addRoom({
+        id: '!a:x',
+        name: 'Alpha',
+        members: others,
+        events: [{sender: bob, body: 'One'}],
+      });
+      homeserver.failNext('/read_markers', 500);
+      const client = start();
+      await ready(client);
+      const settle = driveMarkRead(client, 8);
+      client.selectRoom('!a:x');
+      const {calls, updates} = await settle();
+      await vi.waitFor(() => expect(readRequests(homeserver)).toHaveLength(1));
+
+      expect(calls).toBeLessThanOrEqual(8);
+      expect(updates).toBeLessThanOrEqual(8);
+      expect(readSpy).toHaveBeenCalled();
+      const snapshot = client.state.getSnapshot();
+      client.markRead();
+      await Promise.resolve();
+      expect(client.state.getSnapshot()).toBe(snapshot);
+      expect(readRequests(homeserver)).toHaveLength(1);
+    } finally {
+      readSpy.mockRestore();
+    }
+  });
+
+  it('keeps the room counter at zero after reading and the next sync', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      members: others,
+      events: [{sender: bob, body: 'Thread root'}],
+      unread: 1,
+    });
+    const rootId = homeserver.rooms.get('!a:x').events.at(-1).event_id;
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    client.markRead();
+    await vi.waitFor(() =>
+      expect(homeserver.rooms.get('!a:x').readUpTo?.eventId).toBe(rootId),
+    );
+
+    const thread = homeserver.addEvent('!a:x', {
+      sender: bob,
+      content: threadContent(rootId),
+    });
+    await until(
+      client,
+      (state) =>
+        state.rooms[0]?.unreadCount === 1 && texts(state)?.at(-1) === 'im Thread',
+    );
+    client.markRead();
+    await until(client, (state) => state.rooms[0]?.unreadCount === 0);
+    await vi.waitFor(() => {
+      expect(homeserver.rooms.get('!a:x').readUpTo?.eventId).toBe(thread.event_id);
+      expect(homeserver.rooms.get('!a:x').threadUnread.size).toBe(0);
+    });
+
+    // Publish one more answer without changing the already cleared thread rows.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const before = client.state.getSnapshot();
+    const next = until(client, (state) => state !== before);
+    homeserver.setUnread('!a:x', 0);
+    const after = await next;
+    expect(after.rooms[0].unreadCount).toBe(0);
+    expect(readRequests(homeserver, thread.event_id)).toHaveLength(1);
   });
 });
 

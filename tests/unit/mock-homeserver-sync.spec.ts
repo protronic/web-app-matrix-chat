@@ -15,6 +15,10 @@ type SyncEvent = {
 };
 type JoinedRoom = {
   unread_notifications?: {notification_count?: number; highlight_count?: number};
+  unread_thread_notifications?: Record<
+    string,
+    {notification_count?: number; highlight_count?: number}
+  >;
   timeline: {events: SyncEvent[]; limited: boolean; prev_batch?: string};
   state: {events: SyncEvent[]};
   ephemeral: {events: Array<{type: string; content: Record<string, unknown>}>};
@@ -82,6 +86,17 @@ const joined = (body: SyncBody, id = roomId) => body.rooms.join[id];
 const roomPath = (id: string, action: string) =>
   `/_matrix/client/v3/rooms/${encodeURIComponent(id)}/${action}`;
 
+const threadContent = (rootId: string) => ({
+  msgtype: 'm.text',
+  body: 'im Thread',
+  'm.relates_to': {
+    rel_type: 'm.thread',
+    event_id: rootId,
+    is_falling_back: true,
+    'm.in_reply_to': {event_id: rootId},
+  },
+});
+
 describe('mock homeserver sync notifications', () => {
   it('reports counters initially and omits a quiet room incrementally', () => {
     const homeserver = setup();
@@ -113,6 +128,82 @@ describe('mock homeserver sync notifications', () => {
 
     const quiet = sync(homeserver, next.next_batch);
     expect(quiet.rooms.join[roomId]).toBeUndefined();
+  });
+
+  it('separates opted-in thread counters and clears them with read markers', () => {
+    const homeserver = setup();
+    homeserver.addRoom({id: roomId, events: [{sender: bob, body: 'Thread root'}]});
+    const rootId = homeserver.rooms.get(roomId)!.events.at(-1)!.event_id;
+    const thread = homeserver.addEvent(roomId, {sender: bob, content: threadContent(rootId)});
+    const filter = {timeline: {unread_thread_notifications: true}};
+
+    const optedIn = sync(homeserver, undefined, filter);
+    expect(joined(optedIn).unread_notifications).toEqual({
+      notification_count: 0,
+      highlight_count: 0,
+    });
+    expect(joined(optedIn).unread_thread_notifications).toEqual({
+      [rootId]: {notification_count: 1, highlight_count: 0},
+    });
+
+    const combined = sync(homeserver, undefined, {
+      timeline: {unread_thread_notifications: false},
+    });
+    expect(joined(combined).unread_notifications?.notification_count).toBe(1);
+    expect(joined(combined).unread_thread_notifications).toBeUndefined();
+
+    const response = request(homeserver, 'POST', roomPath(roomId, 'read_markers'), {
+      'm.fully_read': thread.event_id,
+      'm.read': thread.event_id,
+    });
+    expect(response.status).toBe(200);
+    const read = sync(homeserver, optedIn.next_batch, filter);
+    expect(joined(read).unread_notifications).toEqual({
+      notification_count: 0,
+      highlight_count: 0,
+    });
+    expect(joined(read).unread_thread_notifications ?? {}).toEqual({});
+    expect(homeserver.rooms.get(roomId)!.threadUnread.size).toBe(0);
+  });
+
+  it('clears and echoes only the addressed thread for a threaded receipt', () => {
+    const homeserver = setup();
+    homeserver.addRoom({
+      id: roomId,
+      events: [
+        {sender: bob, body: 'Root one'},
+        {sender: bob, body: 'Root two'},
+      ],
+      unread: 1,
+    });
+    const events = homeserver.rooms.get(roomId)!.events;
+    const firstRoot = events.find((event) => event.content.body === 'Root one')!.event_id;
+    const secondRoot = events.find((event) => event.content.body === 'Root two')!.event_id;
+    const firstThread = homeserver.addEvent(roomId, {
+      sender: bob,
+      content: threadContent(firstRoot),
+    });
+    homeserver.addEvent(roomId, {sender: bob, content: threadContent(secondRoot)});
+    const filter = {timeline: {unread_thread_notifications: true}};
+    const first = sync(homeserver, undefined, filter);
+
+    const response = request(
+      homeserver,
+      'POST',
+      roomPath(roomId, `receipt/m.read/${encodeURIComponent(firstThread.event_id)}`),
+      {thread_id: firstRoot},
+    );
+    expect(response.status).toBe(200);
+    const next = sync(homeserver, first.next_batch, filter);
+    expect(joined(next).unread_notifications?.notification_count).toBe(1);
+    expect(joined(next).unread_thread_notifications).toEqual({
+      [firstRoot]: {notification_count: 0, highlight_count: 0},
+      [secondRoot]: {notification_count: 1, highlight_count: 0},
+    });
+    expect(joined(next).ephemeral.events[0].content).toHaveProperty(firstThread.event_id, {
+      'm.read': {[alice]: {ts: expect.any(Number), thread_id: firstRoot}},
+    });
+    expect(homeserver.rooms.get(roomId)!.unread).toBe(1);
   });
 
   it('keeps a zero-limit window quiet for notification counters', () => {
