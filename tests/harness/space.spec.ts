@@ -15,6 +15,18 @@ const alice = '@alice:matrix.example.org';
 const bob = '@bob:matrix.example.org';
 const carol = '@carol:matrix.example.org';
 const former = '@former:matrix.example.org';
+const claude = '@mindroom_claude:matrix.example.org';
+const mistral = '@mindroom_mistral:matrix.example.org';
+const derivedAssistant = '@kiext:matrix.example.org';
+const assistantOptions = {
+  assistantUser: 'KieXT',
+  assistantMatrixIds: JSON.stringify([claude, mistral]),
+};
+const replyModeState = {
+  type: 'io.mindroom.room_settings',
+  state_key: 'reply_mode',
+  content: {value: 'mentions'},
+};
 
 const panelUrl = (options: Record<string, string> = {}) =>
   chatUrl({panel: 'space', spaceId, spaceName: 'Project', ...options});
@@ -32,6 +44,7 @@ function configureSpaces(spaces: MockSpaceDirectory, members: MockSpaceMember[])
     ['bob-id', 'bob'],
     ['carol-id', 'carol'],
     ['former-id', 'former'],
+    ['assistant-id', 'kiext'],
   ]) {
     spaces.addUser({id, username, displayName: username});
   }
@@ -49,6 +62,20 @@ function roomWrites(homeserver: MockHomeserver) {
       request.method !== 'GET' && path.startsWith('/_matrix/client/') && !path.endsWith('/filter')
     );
   });
+}
+
+function createdRoomSettings(homeserver: MockHomeserver) {
+  const requests = roomWrites(homeserver).filter(
+    (request) =>
+      request.method === 'POST' && new URL(request.url).pathname.endsWith('/createRoom'),
+  );
+  expect(requests).toHaveLength(1);
+  const body = JSON.parse(requests[0].body ?? '{}') as {
+    initial_state?: Array<Record<string, unknown>>;
+  };
+  return (body.initial_state ?? []).filter(
+    (event) => event.type === 'io.mindroom.room_settings',
+  );
 }
 
 async function send(page: Page, text: string) {
@@ -99,6 +126,7 @@ test('a manager sets up the room, invites the members and sends a message', asyn
   await expect(page.getByTestId('matrix-chat-conversation')).toBeVisible();
   await expect.poll(() => homeserver.createdRooms).toHaveLength(1);
   const roomId = homeserver.createdRooms[0];
+  expect(createdRoomSettings(homeserver)).toEqual([]);
   expect(member(homeserver, roomId, bob)).toMatchObject({membership: 'invite', powerLevel: 0});
   expect(member(homeserver, roomId, carol)).toMatchObject({membership: 'invite', powerLevel: 50});
 
@@ -109,6 +137,118 @@ test('a manager sets up the room, invites the members and sends a message', asyn
     )
     .toBe(true);
   expectOnlyFailedRequests(pageErrors);
+});
+
+test('setup invites configured assistants at level zero and never the derived account', async ({
+  page,
+  homeserver,
+  spaces,
+  pageErrors,
+}) => {
+  configureSpaces(spaces, [
+    {userId: 'alice-id', role: 'manager'},
+    {userId: 'assistant-id', role: 'manager'},
+  ]);
+  await page.goto(panelUrl(assistantOptions));
+  await signInToChat(page);
+  const setUp = page.getByRole('button', {name: 'Set up chat'});
+  await expect(setUp).toBeVisible();
+  await setUp.click();
+
+  await expect(panel(page)).toHaveAttribute('data-state', 'member');
+  await expect.poll(() => homeserver.createdRooms).toHaveLength(1);
+  const roomId = homeserver.createdRooms[0];
+  expect(createdRoomSettings(homeserver)).toEqual([replyModeState]);
+  expect(member(homeserver, roomId, claude)).toMatchObject({
+    membership: 'invite',
+    powerLevel: 0,
+  });
+  expect(member(homeserver, roomId, mistral)).toMatchObject({
+    membership: 'invite',
+    powerLevel: 0,
+  });
+  expect(member(homeserver, roomId, derivedAssistant)).toBeUndefined();
+  expectOnlyFailedRequests(pageErrors);
+});
+
+test('reconciliation invites assistants and keeps an existing one after a moderator reload', async ({
+  page,
+  homeserver,
+  spaces,
+}) => {
+  configureSpaces(spaces, [
+    {userId: 'alice-id', role: 'manager'},
+    {groupId: 'assistant-group', role: 'manager'},
+  ]);
+  spaces.addGroup({
+    id: 'assistant-group',
+    displayName: 'Assistant access',
+    memberIds: ['assistant-id'],
+  });
+  homeserver.addRoom({
+    id: '!assistants:x',
+    alias,
+    name: 'Project',
+    creator: alice,
+    roomVersion: '12',
+    members: {
+      [claude]: {membership: 'join', displayName: 'Claude', powerLevel: 50},
+    },
+    powerLevels: {
+      invite: 0,
+      kick: 50,
+      state_default: 50,
+      events: {'m.room.name': 50, 'm.room.power_levels': 50},
+    },
+  });
+  await page.goto(panelUrl(assistantOptions));
+  await signInToChat(page);
+  await expect(panel(page)).toHaveAttribute('data-state', 'member');
+  await expect(panel(page)).toHaveAttribute('data-reconcile', 'done');
+
+  const replyModeWrites = homeserver.requests
+    .map((request, index) => ({request, index}))
+    .filter(
+      ({request}) =>
+        request.method === 'PUT' &&
+        decodeURIComponent(new URL(request.url).pathname).endsWith(
+          '/rooms/!assistants:x/state/io.mindroom.room_settings/reply_mode',
+        ),
+    );
+  expect(replyModeWrites).toHaveLength(1);
+  expect(JSON.parse(replyModeWrites[0].request.body ?? '{}')).toEqual({value: 'mentions'});
+  const replyModeIndex = replyModeWrites[0].index;
+  const assistantInvites = homeserver.requests
+    .map((request, index) => ({request, index}))
+    .filter(({request}) => {
+      if (request.method !== 'POST') return false;
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      if (!path.endsWith('/rooms/!assistants:x/invite')) return false;
+      const body = JSON.parse(request.body ?? '{}') as {user_id?: string};
+      return body.user_id === claude || body.user_id === mistral;
+    });
+  expect(assistantInvites.length).toBeGreaterThan(0);
+  for (const invite of assistantInvites) {
+    expect(replyModeIndex).toBeLessThan(invite.index);
+  }
+
+  expect(member(homeserver, '!assistants:x', mistral)).toMatchObject({
+    membership: 'invite',
+    powerLevel: 0,
+  });
+  expect(member(homeserver, '!assistants:x', claude)).toMatchObject({
+    membership: 'join',
+    powerLevel: 0,
+  });
+  expect(member(homeserver, '!assistants:x', derivedAssistant)).toBeUndefined();
+
+  await page.reload();
+  await expect(panel(page)).toHaveAttribute('data-state', 'member');
+  await expect(panel(page)).toHaveAttribute('data-reconcile', 'done');
+  expect(member(homeserver, '!assistants:x', claude)).toMatchObject({membership: 'join'});
+  expect(member(homeserver, '!assistants:x', mistral)).toMatchObject({
+    membership: 'invite',
+  });
 });
 
 test('a non-manager sees the setup hint without a button', async ({

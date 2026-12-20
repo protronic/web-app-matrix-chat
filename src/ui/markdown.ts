@@ -510,6 +510,59 @@ export function parseMarkdown(text: string): MarkdownBlock[] | null {
   }
 }
 
+function plainInline(children: MarkdownInline[]): string {
+  return children
+    .map((part) => {
+      switch (part.type) {
+        case 'text':
+        case 'code':
+          return part.text;
+        case 'break':
+          return '\n';
+        case 'strong':
+        case 'emphasis':
+        case 'strikethrough':
+        case 'link':
+          return plainInline(part.children);
+      }
+    })
+    .join('');
+}
+
+function plainBlocks(blocks: MarkdownBlock[]): string {
+  return blocks
+    .map((block) => {
+      switch (block.type) {
+        case 'paragraph':
+        case 'heading':
+          return plainInline(block.children);
+        case 'code':
+          return block.text;
+        case 'list':
+          return block.items.map((item) => plainBlocks(item.children)).join('\n');
+        case 'quote':
+          return plainBlocks(block.children);
+        case 'rule':
+          return '';
+        case 'table':
+          return [block.header, ...block.rows]
+            .map((row) => row.map((cell) => plainInline(cell)).join(' '))
+            .join('\n');
+      }
+    })
+    .join('\n');
+}
+
+/**
+ * Project the safe node tree to visible plain text, without Markdown markers or
+ * link targets. Source HTML stays literal text. Null means that parsing was
+ * rejected and the caller should use its plain-text fallback.
+ */
+export function markdownPlainText(text: string): string | null {
+  const blocks = parseMarkdown(text);
+  return blocks === null ? null : plainBlocks(blocks);
+}
+
 /** All checked link targets in document order, including bare addresses. */
 export function markdownLinks(blocks: MarkdownBlock[]): string[] {
   const links: string[] = [];

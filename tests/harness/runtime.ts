@@ -57,15 +57,16 @@ export type HarnessPickFileResult = ShareResourceLike | null | 'error';
  * an empty fragment it starts on `#/harness-files`; the chat route remains
  * available and receives the same unread link as the header indicator. The
  * optional `?notifications=<value>` is passed through as app configuration, so
- * `notifications=false` disables the header and its background sync.
+ * `notifications=false` disables the header and its background sync. The space panel
+ * also accepts `?assistantUser=…` and `?assistantMatrixIds=<JSON array>`.
  */
 export type HarnessOptions = {
   /** Language of the interface (`?lang=de`), English by default. */
   language: string;
   /**
    * Configuration of the app as OpenCloud Web would pass it from apps.yaml:
-   * `?homeserverUrl=…`, `?elementWebUrl=…` and `?notifications=…`. A key that is
-   * not given is not set.
+   * `?homeserverUrl=…`, `?elementWebUrl=…`, `?notifications=…` and `?assistantUser=…`.
+   * `?assistantMatrixIds=…` is decoded as JSON. A key that is not given is not set.
    */
   applicationConfig: Record<string, unknown>;
   /** Id of the signed-in OpenCloud user (`?user=…`), `alice-id` by default. */
@@ -131,8 +132,17 @@ function readPickFileResults(raw: string | null): HarnessPickFileResult[] | null
 export function readHarnessOptions(search: string): HarnessOptions {
   const params = new URLSearchParams(search);
   const applicationConfig: Record<string, unknown> = {};
-  for (const key of ['homeserverUrl', 'elementWebUrl', 'notifications']) {
+  for (const key of ['homeserverUrl', 'elementWebUrl', 'notifications', 'assistantUser']) {
     if (params.has(key)) applicationConfig[key] = params.get(key);
+  }
+  const rawAssistantMatrixIds = params.get('assistantMatrixIds');
+  if (rawAssistantMatrixIds !== null) {
+    try {
+      applicationConfig.assistantMatrixIds = JSON.parse(rawAssistantMatrixIds) as unknown;
+    } catch {
+      // The production parser safely disables the feature for this invalid value.
+      applicationConfig.assistantMatrixIds = rawAssistantMatrixIds;
+    }
   }
   const rawMinLength = params.get('searchMinLength');
   const parsedMinLength = rawMinLength === null ? Number.NaN : Number(rawMinLength);

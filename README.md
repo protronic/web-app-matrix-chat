@@ -76,6 +76,15 @@ erfolgt (Issue #27).
   erkennt sie an der festen Rollen-Id `312c0871-5ef7-4b3a-85b6-0e4074c64049` (opencloud v9.3.0,
   `services/graph/pkg/unifiedrole/roles.go`). Das ersetzt den Abgleichsdienst aus Schritt 2 von
   `matrix/PLAN.md` in protronic/opencloud-compose.
+- **Assistenten im Space-Raum (optional):** Ist das unter `assistantUser` konfigurierte
+  OpenCloud-Konto direkt oder über eine Gruppe Mitglied des Space, werden fehlende Konten aus
+  `assistantMatrixIds` über „Chat einrichten“ und den Abgleich eingeladen und nicht wieder
+  entfernt. Sie erhalten nie die Moderatoren-Stufe; hat ein Assistent Stufe 50 oder höher, setzt
+  der Abgleich sie auf 0 zurück, sofern der angemeldete Benutzer sie ändern darf. Ist das
+  Assistenten-Konto kein Space-Mitglied mehr, entfernt der Abgleich eines Moderators die
+  Assistenten wie andere Nichtmitglieder. Die vom Assistenten-Konto abgeleitete Matrix-ID wird
+  niemals eingeladen. Schlägt eine einzelne Einladung fehl, läuft der übrige Abgleich weiter und
+  der vorhandene Hinweis auf einen unvollständigen Abgleich erscheint.
 - **Anmeldung per Popup ohne Passwortabfrage:** Ein Klick auf „Anmelden“ öffnet ein kleines
   Fenster zum Homeserver. Mit der bestehenden Keycloak-Sitzung von OpenCloud schließt es sich ohne
   Eingabe. Die Kopfzeile zeigt danach das Matrix-Konto (`@<benutzername>:<servername>`) und
@@ -99,10 +108,12 @@ erfolgt (Issue #27).
   `format: org.matrix.custom.html`) werden aus dem Markdown in `body` dargestellt, bei Bearbeitungen
   aus dem neuen `body`; unterstützt werden unter anderem Hervorhebungen, Code, Listen, Zitate,
   Tabellen und Links. `formatted_body` wird nie gelesen, HTML im Markdown bleibt sichtbarer Text.
+  Aufgabenlisten zeigen Kästchen und Text in einer Zeile, bei Umbruch mit hängendem Einzug.
   Laufende Antworten zeigen Status und den Modellnamen in kleiner Schrift. „Antwort abbrechen“
   erscheint nur bei ausreichender Berechtigung und sendet genau eine 🛑-Reaktion; bei Stream-Status
-  entfällt der Hinweis „bearbeitet“. Ohne `format` sowie in Raumliste, Kopfleiste und
-  Browser-Benachrichtigungen bleibt alles reiner Text; geschrieben wird nur reiner Text.
+  entfällt der Hinweis „bearbeitet“. Ohne `format` bleibt alles reiner Text. Auch die Vorschau
+  formatierter Nachrichten in der Raumliste zeigt reinen Text ohne Markdown-Zeichen; dasselbe gilt
+  für Kopfleiste und Browser-Benachrichtigungen. Geschrieben wird nur reiner Text.
 - **Schreiben** von Textnachrichten: Enter sendet, Umschalt+Enter beginnt eine neue Zeile. Die
   Nachricht erscheint sofort; schlägt das Senden fehl, lässt sie sich erneut senden oder verwerfen.
 - **„Im Chat teilen“** für Dateien und Ordner, auch für eine Mehrfachauswahl: Der Dialog lässt einen
@@ -134,6 +145,9 @@ erfolgt (Issue #27).
 - Tuwunel 2.1.1 als Matrix-Homeserver mit eingebautem OIDC-Server (neue Matrix-Anmeldung,
   MSC2965) und Keycloak als Identity Provider, wie in `matrix/tuwunel.yml` von opencloud-compose.
 - Optional Element Web als vollständiger Client in einem eigenen Tab.
+- Für Assistenten in Space-Räumen: MindRoom mit den unter `assistantMatrixIds` eingetragenen
+  Matrix-Konten. MindRoom muss über `accept_invites` Einladungen der jeweiligen einladenden
+  Benutzer zulassen; diese Konfiguration gehört nicht zur App.
 - Der Homeserver muss in der CSP von OpenCloud unter `connect-src` stehen, und der Hostname von
   OpenCloud in `TUWUNEL_AUTHENTICATION__OIDC__APPROVED_REDIRECT_HOSTS`, siehe
   [Einbau in opencloud-compose](#einbau-in-opencloud-compose).
@@ -152,16 +166,29 @@ matrix-chat:
     # Optional: Benachrichtigungsfunktionen (Standard: an); false schaltet Abgleich im
     # Hintergrund, Symbol, Schalter und Browser-Benachrichtigungen ab
     notifications: true
+    # Optional: Assistenten im Chat-Tab von Projekt-Spaces; beide Einträge sind nötig
+    assistantUser: kiext
+    assistantMatrixIds:
+      - "@mindroom_claude:matrix.example.org"
+      - "@mindroom_mistral:matrix.example.org"
 ```
 
-| Schlüssel       | Pflicht | Bedeutung                                                                                             |
-| --------------- | ------- | ----------------------------------------------------------------------------------------------------- |
-| `homeserverUrl` | ja      | Basisadresse des Homeservers. Von dort lädt die App die Endpunkte der Anmeldung (`auth_metadata`).    |
-| `elementWebUrl` | nein    | Basisadresse von Element Web. Ohne sie zeigt die App keine Links nach Element.                         |
-| `notifications` | nein    | Abgleich im Hintergrund, Symbol, Schalter und Browser-Benachrichtigungen (Standard: an).              |
+| Schlüssel             | Pflicht | Bedeutung                                                                                  |
+| --------------------- | ------- | ------------------------------------------------------------------------------------------ |
+| `homeserverUrl`       | ja      | Basisadresse des Homeservers. Von dort lädt die App die Endpunkte der Anmeldung (`auth_metadata`). |
+| `elementWebUrl`       | nein    | Basisadresse von Element Web. Ohne sie zeigt die App keine Links nach Element.              |
+| `notifications`       | nein    | Abgleich im Hintergrund, Symbol, Schalter und Browser-Benachrichtigungen (Standard: an).   |
+| `assistantUser`       | nein    | OpenCloud-Benutzername des Assistenten-Kontos, Vergleich ohne Groß-/Kleinschreibung.       |
+| `assistantMatrixIds`  | nein    | Vollständige Matrix-IDs der Assistenten; eine Liste mit höchstens 10 eindeutigen IDs.       |
 
 `notifications: false` (boolesch oder als Zeichenkette) schaltet den Abgleich im Hintergrund, das
 Symbol in der Kopfleiste, den Schalter und alle Browser-Benachrichtigungen ab.
+
+Die Assistenten-Funktion ist nur aktiv, wenn **beide** Einträge gültig sind. `assistantUser` muss
+ein nicht leerer Text sein; `assistantMatrixIds` eine nicht leere Liste mit höchstens 10 vollständigen,
+eindeutigen Matrix-IDs. Fehlt ein Eintrag oder ist einer ungültig, arbeitet der Chat wie ohne
+diese Funktion; die übrige Konfiguration bleibt davon unberührt. Nur der Vergleich von
+`assistantUser` ignoriert Groß-/Kleinschreibung; Matrix-IDs bleiben case-sensitiv.
 
 Regeln für beide Adressen (`src/config.ts`):
 
@@ -178,6 +205,9 @@ Verhalten bei fehlender oder ungültiger Konfiguration:
 - `homeserverUrl` ist ungültig: derselbe Hinweis mit den Regeln für die Adresse.
 - `elementWebUrl` fehlt oder ist ungültig: Der Chat funktioniert, nur die Links nach Element
   fehlen. Eine ungültige Adresse wird nicht gemeldet.
+- `assistantUser` oder `assistantMatrixIds` fehlt oder ist ungültig: Nur die Assistenten-Funktion
+  ist aus; die übrige Konfiguration bleibt wirksam. Bei einem gültig konfigurierten
+  `assistantUser` wird die davon abgeleitete Matrix-ID trotzdem nie eingeladen.
 
 In die Konfiguration gehören keine Zugangsdaten: Die App braucht weder ein Client-Secret noch ein
 Token, sie registriert sich am Homeserver selbst als öffentlicher Client.
@@ -283,6 +313,18 @@ sich die App dort selbst (ohne Secret).
   Text. Links sind nur `http`/`https`; Bilder werden nicht geladen, sondern als Link gezeigt.
   Geschrieben wird nur reiner Text. Reaktionen sendet die App ausschließlich als 🛑 zum Abbrechen
   einer Agenten-Antwort; andere Reaktionen werden nicht angezeigt.
+- **Assistenten und Modellanbieter:** Die App stellt Space-Räume mit gewünschten Assistenten auf
+  „nur bei Ansprache“ (zum Beispiel `@claude` oder `@mistral`). Dazu setzt sie das Matrix-State-Event
+  `io.mindroom.room_settings` mit State-Key `reply_mode` auf exakt `{"value":"mentions"}`:
+  beim Anlegen über `initial_state` und vor
+  Assistenten-Einladungen beim Abgleich. Fehlt der Zustand oder weicht er ab und darf die App ihn
+  nicht schreiben, blockiert sie Assistenten-Einladungen; der Abgleich ist dann nur teilweise
+  erfolgreich, die übrigen Schritte laufen weiter. Ohne gewünschte Assistenten liest oder schreibt
+  die App diesen Zustand nicht. Ein Raum-Administrator kann den Modus über den MindRoom-Befehl
+  `!reply_mode` ändern; der nächste Abgleich mit gewünschten Assistenten setzt ihn bei Schreibrecht
+  wieder auf `mentions` zurück. Ist ein Assistent im Raum, gehen angesprochene Nachrichten samt
+  dem von MindRoom mitgeschickten Verlauf an den Anbieter des Modells. Die App steuert weder diese
+  Datenübertragung noch die Modellauswahl von MindRoom.
 - **Popup-Blocker:** Blockiert der Browser das Anmeldefenster, bittet die App darum, Pop-ups für
   die Seite zu erlauben. Wird das Fenster geschlossen oder dauert die Anmeldung länger als fünf
   Minuten, bricht sie mit einem Hinweis ab.
@@ -377,8 +419,9 @@ Der Harness (`tests/harness/`) zeigt die Ansichten ohne OpenCloud:
 - `runtime.ts` bildet die Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des
   Themes, Router mit der Route im Fragment.
 - Optionen in der Query der Seite: `lang`, `theme=dark`, `homeserverUrl`, `elementWebUrl`, `user`,
-  `searchMinLength`, `notifications=false`, `panel=header`. `notifications=false` schaltet im
-  Harness Kopfleiste und Abgleich im Hintergrund ab. Die Option `panel=header` zeigt eine
+  `searchMinLength`, `notifications=false`, `assistantUser`, `assistantMatrixIds=<JSON-Array>`,
+  `panel=header`. `notifications=false` schaltet im Harness Kopfleiste und Abgleich im Hintergrund
+  ab. `assistantMatrixIds` erwartet ein JSON-Array. Die Option `panel=header` zeigt eine
   nachgebildete Kopfleiste mit Platzhalter-Route `#/harness-files`; die Chat-Ansicht bleibt über
   ihre Route erreichbar. Weitere Optionen für den Tab und den Dialog „Im Chat teilen“ siehe
   `runtime.ts`.
@@ -513,6 +556,9 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Die Raumliste enthält in der deutschen Oberfläche keine englischen Raumnamen; Räume ohne
       eigene Namen verwenden ihre Mitglieder oder „Raum ohne Namen“, auch nach dem Neuladen. Der
       Hinweis auf ein Gegenüber ohne Konto bleibt ebenfalls erhalten.
+- [ ] Aufgabenlisten zeigen Kästchen und Text in einer Zeile mit hängendem Einzug; die Vorschau
+      formatierter Nachrichten enthält keine Markdown-Zeichen. Beides im hellen und dunklen Design
+      prüfen.
 
 **Kopfleiste und Abgleich im Hintergrund**
 
@@ -573,6 +619,10 @@ Demo-Stack von opencloud-compose zu prüfen:
 - [ ] Ein neues Mitglied des Space kommt nach dem Öffnen des Tabs durch ein anderes Mitglied in den
       Raum.
 - [ ] Ein entferntes Mitglied ist nach dem Öffnen des Tabs durch einen Verwalter nicht mehr im Raum.
+- [ ] Mit MindRoom und gültiger Assistenten-Konfiguration: `kiext` in den Space aufnehmen und den
+      Tab öffnen; die Assistenten werden eingeladen und treten bei. Den Tab als Verwalter erneut
+      öffnen; sie bleiben Mitglieder. `kiext` aus dem Space entfernen und den Tab als Verwalter
+      öffnen; die Assistenten sind entfernt.
 - [ ] Element Web zeigt den Raum unter demselben Alias.
 - [ ] Die Konsole zeigt keine CSP-Meldung.
 

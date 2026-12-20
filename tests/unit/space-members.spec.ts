@@ -218,6 +218,103 @@ describe('readSpaceMembers', () => {
     });
   });
 
+  it('detects a direct assistant account case-insensitively and excludes its derived manager ID', async () => {
+    const graph = directory({
+      listPermissions: async () => ({
+        permissions: [
+          {roleIds: ['viewer'], user: {id: 'own-id'}},
+          {roleIds: [spaceManagerRoleId], user: {id: 'assistant-id'}},
+        ],
+        roles: [],
+      }),
+      user: async (id) =>
+        id === 'own-id'
+          ? {id, displayName: 'Alice Example', onPremisesSamAccountName: 'Alice'}
+          : {id, displayName: 'Assistant account', onPremisesSamAccountName: 'KieXT'},
+    });
+
+    await expect(
+      readSpaceMembers(
+        graph,
+        spaceId,
+        {...own, matrixUserId: '@alice:matrix.example.org'},
+        {assistantUser: 'kiext'},
+      ),
+    ).resolves.toEqual({
+      members: [
+        {
+          userId: '@alice:matrix.example.org',
+          displayName: 'Alice Example',
+          manager: false,
+        },
+      ],
+      ownManager: false,
+      skipped: 0,
+      assistantAccountMember: true,
+    });
+  });
+
+  it('detects an assistant account through a group and still excludes its derived ID', async () => {
+    const graph = directory({
+      listPermissions: async () => ({
+        permissions: [
+          {roleIds: ['viewer'], user: {id: 'own-id'}},
+          {roleIds: [spaceManagerRoleId], group: {id: 'group-id'}},
+        ],
+        roles: [],
+      }),
+      user: async (id) => ({
+        id,
+        displayName: 'Alice Example',
+        onPremisesSamAccountName: 'Alice',
+      }),
+      groupMembers: async () => [
+        {
+          id: 'assistant-id',
+          displayName: 'Assistant account',
+          onPremisesSamAccountName: 'kiext',
+        },
+      ],
+    });
+
+    const result = await readSpaceMembers(
+      graph,
+      spaceId,
+      {...own, matrixUserId: '@alice:matrix.example.org'},
+      {assistantUser: 'KIExt'},
+    );
+    expect(result.assistantAccountMember).toBe(true);
+    expect(result.members.map((member) => member.userId)).toEqual([
+      '@alice:matrix.example.org',
+    ]);
+    expect(result.members.some((member) => member.userId === '@kiext:matrix.example.org')).toBe(
+      false,
+    );
+  });
+
+  it('reports an absent assistant account without changing ordinary members', async () => {
+    const graph = directory({
+      listPermissions: async () => ({
+        permissions: [
+          {roleIds: ['viewer'], user: {id: 'own-id'}},
+          {roleIds: ['viewer'], user: {id: 'bob-id'}},
+        ],
+        roles: [],
+      }),
+      user: async (id) => ({
+        id,
+        onPremisesSamAccountName: id === 'own-id' ? 'Alice' : 'Bob',
+      }),
+    });
+
+    const result = await readSpaceMembers(graph, spaceId, own, {assistantUser: 'kiext'});
+    expect(result.assistantAccountMember).toBe(false);
+    expect(result.members.map((member) => member.userId)).toEqual([
+      '@alice:matrix.test',
+      '@bob:matrix.test',
+    ]);
+  });
+
   it('counts a group user without a usable username as skipped', async () => {
     const graph = directory({
       listPermissions: async () => ({

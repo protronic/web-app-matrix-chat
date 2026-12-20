@@ -154,6 +154,75 @@ test('renders formatted Markdown as elements and leaves the same unformatted bod
   });
 });
 
+test('keeps task checkbox and wrapped text on one hanging-indent line', async ({
+  page,
+  homeserver,
+}) => {
+  addAgentRoom(homeserver);
+  const body = `- [ ] ${'This task has enough words to wrap onto several lines while keeping its text aligned. '.repeat(3).trim()}`;
+  const event = homeserver.addEvent(roomId, {
+    sender: agent,
+    origin_server_ts: Date.now(),
+    content: agentContent(body),
+  });
+  await openRoom(page);
+
+  const rendered = message(page, event.event_id).getByTestId('matrix-chat-message-markdown');
+  const task = rendered.locator('li.matrix-chat-markdown-task').first();
+  await expect(task).toBeVisible();
+  await rendered.evaluate((element) => {
+    (element as HTMLElement).style.width = '180px';
+  });
+
+  const layout = await task.evaluate((element) => {
+    const checkbox = element.querySelector('.matrix-chat-markdown-checkbox');
+    const content = element.querySelector('.matrix-chat-markdown-task-content');
+    const textNode = content?.querySelector('p')?.firstChild;
+    if (!checkbox || !content || !textNode || textNode.nodeType !== Node.TEXT_NODE) {
+      throw new Error('Task layout is incomplete');
+    }
+    const range = document.createRange();
+    range.selectNodeContents(textNode);
+    const rect = (value: DOMRect) => ({
+      left: value.left,
+      right: value.right,
+      top: value.top,
+      bottom: value.bottom,
+      width: value.width,
+      height: value.height,
+    });
+    const rectangles = Array.from(range.getClientRects())
+      .filter((line) => line.width > 0 && line.height > 0)
+      .map(rect);
+    return {
+      checkbox: rect(checkbox.getBoundingClientRect()),
+      contentLeft: content.getBoundingClientRect().left,
+      rectangles,
+    };
+  });
+
+  // Pre-wrap ranges also return separate rectangles for spaces. Group them by
+  // vertical line and compare the leftmost text edge of each line.
+  const lines = [...new Set(layout.rectangles.map((rectangle) => rectangle.top))].map((top) => {
+    const row = layout.rectangles.filter((rectangle) => rectangle.top === top);
+    return {
+      left: Math.min(...row.map((rectangle) => rectangle.left)),
+      top,
+      bottom: Math.max(...row.map((rectangle) => rectangle.bottom)),
+    };
+  });
+  expect(lines.length).toBeGreaterThan(1);
+  const first = lines[0]!;
+  // The first text line and the checkbox occupy the same vertical line.
+  expect(first.top).toBeLessThan(layout.checkbox.bottom);
+  expect(first.bottom).toBeGreaterThan(layout.checkbox.top);
+  // Every wrapped line starts in the text column, not below the checkbox.
+  expect(layout.contentLeft).toBeGreaterThanOrEqual(layout.checkbox.right);
+  for (const line of lines) {
+    expect(Math.abs(line.left - layout.contentLeft)).toBeLessThanOrEqual(1);
+  }
+});
+
 test('keeps hostile HTML and JavaScript links inert and visible', async ({page, homeserver}) => {
   addAgentRoom(homeserver);
   const body = [
@@ -182,6 +251,12 @@ test('keeps hostile HTML and JavaScript links inert and visible', async ({page, 
   await expect(rendered).toContainText('<img src=x onerror=alert(1)>');
   await expect(rendered).toContainText('<script>alert(1)</script>');
   await expect(rendered).toContainText('[x](javascript:alert(1))');
+  const preview = page
+    .getByTestId('matrix-chat-room')
+    .filter({hasText: 'Agent room'})
+    .locator('.matrix-chat-room-preview');
+  await expect(preview).toContainText('<img src=x onerror=alert(1)>');
+  await expect(preview.locator('img, script, a[href^="javascript:"]')).toHaveCount(0);
   expect(dialogs).toEqual([]);
 });
 
@@ -440,12 +515,17 @@ test('shows a running formatted answer in the space tab without horizontal overf
   });
 });
 
-test('keeps the room-list preview as plain Markdown source', async ({page, homeserver}) => {
+test('shows formatted room-list previews as plain text with the existing ellipsis bound', async ({
+  page,
+  homeserver,
+}) => {
   addAgentRoom(homeserver);
   const original = homeserver.addEvent(roomId, {
     sender: agent,
     origin_server_ts: Date.now(),
-    content: agentContent('**bold** and [Text](https://example.org/x)'),
+    content: agentContent(
+      `**bold** and [Text](https://example.org/x) ${'long preview '.repeat(30)}`,
+    ),
   });
   await openRoom(page);
   await expect(message(page, original.event_id).getByTestId('matrix-chat-message-markdown')).toBeVisible();
@@ -454,9 +534,22 @@ test('keeps the room-list preview as plain Markdown source', async ({page, homes
     .getByTestId('matrix-chat-room')
     .filter({hasText: 'Agent room'})
     .locator('.matrix-chat-room-preview');
-  await expect(preview).toContainText('**bold**');
-  await expect(preview).toContainText('[Text](https://example.org/x)');
+  await expect(preview).toContainText('bold and Text');
+  await expect(preview).not.toContainText('**');
+  await expect(preview).not.toContainText('[Text]');
   await expect(preview.locator('strong, a, table')).toHaveCount(0);
+  const bounds = await preview.evaluate((element) => {
+    const style = getComputedStyle(element);
+    return {
+      overflow: style.overflow,
+      textOverflow: style.textOverflow,
+      whiteSpace: style.whiteSpace,
+      clientWidth: element.clientWidth,
+      scrollWidth: element.scrollWidth,
+    };
+  });
+  expect(bounds).toMatchObject({overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap'});
+  expect(bounds.scrollWidth).toBeGreaterThan(bounds.clientWidth);
 });
 
 test('ignores MindRoom timeline and state events in the same room', async ({

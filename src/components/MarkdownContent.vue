@@ -54,7 +54,7 @@ function renderListItem(item: MarkdownListItem): VNode {
       disabled: true,
       checked: item.checked,
     }),
-    ...children,
+    h('div', {class: 'matrix-chat-markdown-task-content'}, children),
   ]);
 }
 
@@ -254,12 +254,28 @@ export default defineComponent({
 }
 
 .matrix-chat-markdown .matrix-chat-markdown-task {
+  display: flex;
+  align-items: flex-start;
   list-style: none;
 }
 
+.matrix-chat-markdown .matrix-chat-markdown-task-content {
+  flex: 1;
+  min-width: 0;
+}
+
+.matrix-chat-markdown .matrix-chat-markdown-task-content > :first-child {
+  margin-top: 0;
+}
+
+.matrix-chat-markdown .matrix-chat-markdown-task-content > :last-child {
+  margin-bottom: 0;
+}
+
 .matrix-chat-markdown .matrix-chat-markdown-checkbox {
-  margin: 0 0.375rem 0 0;
-  vertical-align: middle;
+  flex: 0 0 auto;
+  margin: 0.175rem 0.375rem 0 0;
+  vertical-align: top;
   accent-color: var(--oc-role-primary, currentColor);
 }
 

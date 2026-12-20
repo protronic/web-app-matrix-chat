@@ -1,3 +1,4 @@
+import {parseAssistantUser} from '../config';
 import {directUserId} from '../matrix/direct';
 
 export type SpaceMember = {
@@ -10,6 +11,8 @@ export type SpaceMembers = {
   members: SpaceMember[];
   ownManager: boolean;
   skipped: number;
+  /** Set when an assistant username was supplied and resolved directly or via a group. */
+  assistantAccountMember?: boolean;
 };
 
 export type DirectoryUser = {
@@ -197,9 +200,13 @@ export async function readSpaceMembers(
   directory: SpaceDirectory,
   spaceId: string,
   own: {openCloudUserId: string; matrixUserId: string},
-  options?: {signal?: AbortSignal},
+  options?: {signal?: AbortSignal; assistantUser?: string},
 ): Promise<SpaceMembers> {
   const signal = options?.signal;
+  const assistantUser = parseAssistantUser(options?.assistantUser) ?? '';
+  const comparedAssistantUser = assistantUser.toLowerCase();
+  const excludedAssistantId =
+    assistantUser === '' ? null : directUserId(assistantUser, own.matrixUserId);
   throwIfAborted(signal);
   const listing = await directory.listPermissions(spaceId, {signal});
   throwIfAborted(signal);
@@ -287,8 +294,18 @@ export async function readSpaceMembers(
 
   const byMatrixId = new Map<string, SpaceMember>();
   let skipped = 0;
+  let assistantAccountMember = false;
   const aggregates = [...users.values()].sort((left, right) => compareStrings(left.id, right.id));
   for (const aggregate of aggregates) {
+    if (
+      comparedAssistantUser !== '' &&
+      [aggregate.directUsername, aggregate.groupUsername].some(
+        (username) => username?.toLowerCase() === comparedAssistantUser,
+      )
+    ) {
+      assistantAccountMember = true;
+    }
+
     const username = aggregate.directUsername ?? aggregate.groupUsername;
     const userId =
       username === undefined ? null : directUserId(username, own.matrixUserId);
@@ -296,6 +313,9 @@ export async function readSpaceMembers(
       skipped += 1;
       continue;
     }
+    // The OpenCloud account only authorizes the configured bot accounts. Its own
+    // derived Matrix ID is never a desired room member, even if it has Can manage.
+    if (userId === excludedAssistantId) continue;
 
     const displayName =
       aggregate.directDisplayName ||
@@ -316,5 +336,6 @@ export async function readSpaceMembers(
     ),
     ownManager: users.get(own.openCloudUserId)?.manager ?? false,
     skipped,
+    ...(assistantUser === '' ? {} : {assistantAccountMember}),
   };
 }
