@@ -15,6 +15,10 @@ export type RoomActual = {
 export type RoomDesired = {
   name: string;
   members: Array<{userId: string; manager: boolean}>;
+  /** Configured bots: desired at level zero, even if also listed as a space manager. */
+  assistantIds?: readonly string[];
+  /** Addresses which must never become desired members, notably the assistant account itself. */
+  excludedUserIds?: readonly string[];
 };
 
 export type ReconcilePlan = {
@@ -37,13 +41,21 @@ function sorted(values: Iterable<string>): string[] {
 
 function desiredMembers(desired: RoomDesired): Map<string, DesiredMember> {
   const members = new Map<string, DesiredMember>();
+  const excluded = new Set(desired.excludedUserIds ?? []);
   for (const member of desired.members) {
+    if (excluded.has(member.userId)) continue;
     const previous = members.get(member.userId);
     members.set(member.userId, {
       userId: member.userId,
       // Duplicate input must not accidentally demote a manager.
       manager: previous?.manager || member.manager,
     });
+  }
+  for (const userId of desired.assistantIds ?? []) {
+    if (excluded.has(userId)) continue;
+    // Apply bots after ordinary members: a coinciding manager grant must never
+    // promote a configured assistant, regardless of duplicate input order.
+    members.set(userId, {userId, manager: false});
   }
   return members;
 }

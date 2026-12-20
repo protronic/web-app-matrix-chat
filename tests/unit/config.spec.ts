@@ -2,6 +2,8 @@ import {describe, expect, it} from 'vitest';
 import {parseChatConfig} from '../../src/config';
 
 const homeserverUrl = 'https://matrix.example.org';
+const claude = '@mindroom_claude:matrix.example.org';
+const mistral = '@mindroom_mistral:matrix.example.org';
 
 describe('parseChatConfig', () => {
   describe('valid configuration', () => {
@@ -93,6 +95,123 @@ describe('parseChatConfig', () => {
           elementWebUrl: 'https://element.example.org',
           notifications: false,
         },
+      });
+    });
+  });
+
+  describe('assistant configuration', () => {
+    it('accepts both entries and only trims the OpenCloud username', () => {
+      expect(
+        parseChatConfig({
+          homeserverUrl,
+          assistantUser: '  KieXT  ',
+          assistantMatrixIds: [claude, mistral],
+        }),
+      ).toEqual({
+        ok: true,
+        config: {
+          homeserverUrl,
+          notifications: true,
+          assistantUser: 'KieXT',
+          assistantMatrixIds: [claude, mistral],
+        },
+      });
+    });
+
+    it('keeps a valid username when the ID list is missing so its derived ID stays excluded', () => {
+      expect(parseChatConfig({homeserverUrl, assistantUser: 'kiext'})).toEqual({
+        ok: true,
+        config: {homeserverUrl, notifications: true, assistantUser: 'kiext'},
+      });
+    });
+
+    it('does not activate the feature for an ID list without a username', () => {
+      expect(
+        parseChatConfig({homeserverUrl, assistantMatrixIds: [claude, mistral]}),
+      ).toEqual({
+        ok: true,
+        config: {
+          homeserverUrl,
+          notifications: true,
+          assistantMatrixIds: [claude, mistral],
+        },
+      });
+    });
+
+    it.each([
+      ['null', null],
+      ['a number', 42],
+      ['an object', {}],
+      ['a list', ['kiext']],
+      ['an empty string', ''],
+      ['white space', '   '],
+    ])('omits an invalid assistantUser: %s', (_name, assistantUser) => {
+      const result = parseChatConfig({
+        homeserverUrl,
+        assistantUser,
+        assistantMatrixIds: [claude],
+      });
+      expect(result).toEqual({
+        ok: true,
+        config: {
+          homeserverUrl,
+          notifications: true,
+          assistantMatrixIds: [claude],
+        },
+      });
+    });
+
+    it.each([
+      ['null', null],
+      ['text', claude],
+      ['an object', {id: claude}],
+      ['an empty list', []],
+      ['a blank ID', ['']],
+      ['an ID without a sigil', ['mindroom_claude:matrix.example.org']],
+      ['an ID without a server', ['@mindroom_claude']],
+      ['an ID with an empty server', ['@mindroom_claude:']],
+      ['an uppercase localpart', ['@Mindroom_claude:matrix.example.org']],
+      ['white space', [` ${claude}`]],
+      ['an invalid DNS server', ['@mindroom_claude:bad_domain']],
+      ['an invalid port', ['@mindroom_claude:matrix.example.org:123456']],
+      ['a non-text entry', [claude, 42]],
+      ['one invalid entry', [claude, 'invalid', mistral]],
+      ['an exact duplicate', [claude, claude]],
+      ['a sparse list', new Array(1)],
+      [
+        'more than ten IDs',
+        Array.from({length: 11}, (_, index) => `@mindroom_${index}:matrix.example.org`),
+      ],
+    ])('omits the complete ID list for %s', (_name, assistantMatrixIds) => {
+      expect(
+        parseChatConfig({homeserverUrl, assistantUser: 'kiext', assistantMatrixIds}),
+      ).toEqual({
+        ok: true,
+        config: {homeserverUrl, notifications: true, assistantUser: 'kiext'},
+      });
+    });
+
+    it('accepts ten IDs', () => {
+      const ids = Array.from(
+        {length: 10},
+        (_, index) => `@mindroom_${index}:matrix.example.org`,
+      );
+      expect(
+        parseChatConfig({homeserverUrl, assistantUser: 'kiext', assistantMatrixIds: ids}),
+      ).toMatchObject({ok: true, config: {assistantMatrixIds: ids}});
+    });
+
+    it('treats Matrix IDs and server names as case-sensitive for duplicates', () => {
+      const upperServer = '@mindroom_claude:MATRIX.EXAMPLE.ORG';
+      expect(
+        parseChatConfig({
+          homeserverUrl,
+          assistantUser: 'kiext',
+          assistantMatrixIds: [claude, upperServer],
+        }),
+      ).toMatchObject({
+        ok: true,
+        config: {assistantMatrixIds: [claude, upperServer]},
       });
     });
   });

@@ -9,6 +9,13 @@ export type ChatConfig = {
   elementWebUrl?: string;
   /** Background reconciliation of unread counters, display in the header, and browser notifications; on by default. */
   notifications: boolean;
+  /**
+   * OpenCloud username of the assistant account. Kept independently so its derived
+   * Matrix ID can be excluded even when the ID list is missing or invalid.
+   */
+  assistantUser?: string;
+  /** Complete assistant Matrix IDs; present only when the whole list is valid. */
+  assistantMatrixIds?: string[];
 };
 
 /** Why an address can't be used: not given at all, or given but not acceptable. */
@@ -71,6 +78,88 @@ function parseNotifications(raw: unknown): boolean {
   return typeof raw !== 'string' || raw.trim().toLowerCase() !== 'false';
 }
 
+const matrixLocalpart = /^[a-z0-9._=\-/+]+$/;
+const matrixIdEncoder = new TextEncoder();
+
+function validMatrixPort(port: string | undefined): boolean {
+  // The Matrix grammar allows one to five digits; it does not impose a range.
+  return port === undefined || /^[0-9]{1,5}$/.test(port);
+}
+
+function validMatrixHostname(hostname: string): boolean {
+  if (hostname.length === 0 || hostname.length > 255) return false;
+  const labels = hostname.split('.');
+  // An IPv4-looking address must be four decimal octets in range, not a DNS name.
+  if (labels.length === 4 && labels.every((label) => /^[0-9]+$/.test(label))) {
+    return labels.every(
+      (label) => label.length <= 3 && Number(label) >= 0 && Number(label) <= 255,
+    );
+  }
+  // DNS names use conventional host labels. Letter case is significant in MXIDs,
+  // so this check deliberately does not normalize the server name.
+  return labels.every(
+    (label) =>
+      label.length > 0 &&
+      label.length <= 63 &&
+      /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/i.test(label),
+  );
+}
+
+function validMatrixServerName(serverName: string): boolean {
+  if (serverName.startsWith('[')) {
+    const match = /^\[([0-9a-f:.]+)\](?::([0-9]{1,5}))?$/i.exec(serverName);
+    if (!match || !validMatrixPort(match[2])) return false;
+    try {
+      // URL supplies the RFC 3513 IPv6 syntax check, including embedded IPv4.
+      new URL(`https://[${match[1]}]/`);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  const separator = serverName.indexOf(':');
+  // An unbracketed IPv6 address and an empty or repeated port are invalid.
+  if (separator !== serverName.lastIndexOf(':')) return false;
+  const hostname = separator === -1 ? serverName : serverName.slice(0, separator);
+  const port = separator === -1 ? undefined : serverName.slice(separator + 1);
+  return validMatrixPort(port) && validMatrixHostname(hostname);
+}
+
+/** Validates a complete current Matrix user ID without changing its letter case. */
+function isCompleteMatrixUserId(raw: unknown): raw is string {
+  if (typeof raw !== 'string' || matrixIdEncoder.encode(raw).length > 255) return false;
+  const separator = raw.indexOf(':');
+  if (!raw.startsWith('@') || separator <= 1) return false;
+  return (
+    matrixLocalpart.test(raw.slice(1, separator)) &&
+    validMatrixServerName(raw.slice(separator + 1))
+  );
+}
+
+/** Returns a trimmed, non-blank OpenCloud username, or null for an invalid value. */
+export function parseAssistantUser(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const username = raw.trim();
+  return username === '' ? null : username;
+}
+
+/** Returns a copied valid list of one to ten distinct complete Matrix IDs, or null. */
+export function parseAssistantMatrixIds(raw: unknown): string[] | null {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > 10) return null;
+  const ids: string[] = [];
+  const seen = new Set<string>();
+  for (let index = 0; index < raw.length; index += 1) {
+    const id: unknown = raw[index];
+    // Matrix IDs and their server-name portion are case-sensitive. Consequently
+    // only exact duplicates are rejected; no identifier is lowercased here.
+    if (!isCompleteMatrixUserId(id) || seen.has(id)) return null;
+    seen.add(id);
+    ids.push(id);
+  }
+  return ids;
+}
+
 /**
  * Checks the raw configuration of the app. Never throws: what the administrator
  * wrote may be anything.
@@ -83,17 +172,19 @@ export function parseChatConfig(raw: unknown): ChatConfigResult {
   if ('problem' in homeserver) return {ok: false, homeserverUrlProblem: homeserver.problem};
 
   const elementWeb = parseBaseUrl(values.elementWebUrl);
-  const notifications = parseNotifications(values.notifications);
-  if ('url' in elementWeb) {
-    return {
-      ok: true,
-      config: {homeserverUrl: homeserver.url, elementWebUrl: elementWeb.url, notifications},
-    };
-  }
-  const result: ChatConfigResult = {
-    ok: true,
-    config: {homeserverUrl: homeserver.url, notifications},
+  const config: ChatConfig = {
+    homeserverUrl: homeserver.url,
+    notifications: parseNotifications(values.notifications),
   };
-  if (elementWeb.problem === 'invalid') result.elementWebUrlProblem = 'invalid';
+  if ('url' in elementWeb) config.elementWebUrl = elementWeb.url;
+  const assistantUser = parseAssistantUser(values.assistantUser);
+  if (assistantUser !== null) config.assistantUser = assistantUser;
+  const assistantMatrixIds = parseAssistantMatrixIds(values.assistantMatrixIds);
+  if (assistantMatrixIds !== null) config.assistantMatrixIds = assistantMatrixIds;
+
+  const result: ChatConfigResult = {ok: true, config};
+  if ('problem' in elementWeb && elementWeb.problem === 'invalid') {
+    result.elementWebUrlProblem = 'invalid';
+  }
   return result;
 }

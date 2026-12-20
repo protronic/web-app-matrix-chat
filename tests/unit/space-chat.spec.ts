@@ -1,6 +1,7 @@
 import {afterEach, describe, expect, it, vi} from 'vitest';
 import {type ChatClient, startChatClient} from '../../src/matrix/client';
 import type {ReadableStore} from '../../src/matrix/store';
+import type {SpaceAssistantConfig} from '../../src/space/assistants';
 import {graphSpaceDirectory} from '../../src/space/graphDirectory';
 import type {SpaceDirectory} from '../../src/space/members';
 import {
@@ -22,6 +23,13 @@ const bob = '@bob:matrix.example.org';
 const carol = '@carol:matrix.example.org';
 const dave = '@dave:matrix.example.org';
 const former = '@former:matrix.example.org';
+const claude = '@mindroom_claude:matrix.example.org';
+const mistral = '@mindroom_mistral:matrix.example.org';
+const derivedAssistant = '@kiext:matrix.example.org';
+const assistantConfig: SpaceAssistantConfig = {
+  assistantUser: 'kiext',
+  assistantMatrixIds: [claude, mistral],
+};
 
 const clients: ChatClient[] = [];
 const chats: SpaceChat[] = [];
@@ -67,6 +75,7 @@ function setup(members: MockSpaceMember[] = [{userId: 'alice-id', role: 'manager
     ['carol-id', 'carol'],
     ['dave-id', 'dave'],
     ['former-id', 'former'],
+    ['assistant-id', 'kiext'],
   ]) {
     mockDirectory.addUser({id, username, displayName: username});
   }
@@ -89,12 +98,18 @@ function setup(members: MockSpaceMember[] = [{userId: 'alice-id', role: 'manager
       clients.push(client);
       return client;
     },
-    open(client: ChatClient, directory?: SpaceDirectory, name = 'Project'): SpaceChat {
+    open(
+      client: ChatClient,
+      directory?: SpaceDirectory,
+      name = 'Project',
+      assistant?: SpaceAssistantConfig,
+    ): SpaceChat {
       const chat = createSpaceChat({
         client,
         directory: directory ?? graphSpaceDirectory(mockDirectory.graphGet),
         space: {id: spaceId, name},
         own: {openCloudUserId: 'alice-id', matrixUserId: alice},
+        assistant,
       });
       chats.push(chat);
       return chat;
@@ -262,6 +277,32 @@ describe('space chat creation', () => {
     expect(chat.state.getSnapshot().reconcile).toBe('done');
   });
 
+  it('invites configured assistants at level zero and never their derived account ID', async () => {
+    const {homeserver, start, open} = setup([
+      {userId: 'alice-id', role: 'manager'},
+      // Can manage on the authorizing account must not moderate the bots.
+      {userId: 'assistant-id', role: 'manager'},
+    ]);
+    const client = start();
+    await ready(client);
+    const chat = open(client, undefined, 'Project', assistantConfig);
+    await waitFor(chat.state, (state) => state.status === 'no-room' && state.canManage === true);
+
+    await chat.setUp();
+    const state = await spaceState(chat, 'member');
+    const roomId = state.roomId;
+    expect(roomId).toBeTruthy();
+    expect(member(homeserver, roomId, claude)).toMatchObject({
+      membership: 'invite',
+      powerLevel: 0,
+    });
+    expect(member(homeserver, roomId, mistral)).toMatchObject({
+      membership: 'invite',
+      powerLevel: 0,
+    });
+    expect(member(homeserver, roomId, derivedAssistant)).toBeUndefined();
+  });
+
   it('does not create a room for a non-manager', async () => {
     const {homeserver, start, open} = setup([{userId: 'alice-id', role: 'viewer'}]);
     const client = start();
@@ -349,6 +390,112 @@ describe('space chat reconciliation', () => {
     expect(member(homeserver, '!manage:x', bob)).toMatchObject({powerLevel: 50});
     expect(member(homeserver, '!manage:x', carol)).toMatchObject({powerLevel: 0});
     expect(stateEvent(homeserver, '!manage:x', 'm.room.name')?.content).toEqual({name: 'Project'});
+  });
+
+  it('reconciles assistants for a group member and keeps them when reopened', async () => {
+    const {homeserver, mockDirectory, start, open} = setup([
+      {userId: 'alice-id', role: 'manager'},
+      {groupId: 'assistant-group', role: 'manager'},
+    ]);
+    mockDirectory.addGroup({
+      id: 'assistant-group',
+      displayName: 'Assistant access',
+      memberIds: ['assistant-id'],
+    });
+    homeserver.addRoom({
+      id: '!assistants:x',
+      alias,
+      name: 'Project',
+      creator: alice,
+      roomVersion: '12',
+      members: {
+        [claude]: {membership: 'join', displayName: 'Claude', powerLevel: 50},
+      },
+      powerLevels: {
+        invite: 0,
+        kick: 50,
+        state_default: 50,
+        events: {'m.room.name': 50, 'm.room.power_levels': 50},
+      },
+    });
+    const client = start();
+    await ready(client);
+    const first = open(client, undefined, 'Project', assistantConfig);
+    await waitFor(
+      first.state,
+      (state) => state.status === 'member' && state.reconcile === 'done',
+    );
+
+    expect(member(homeserver, '!assistants:x', mistral)).toMatchObject({
+      membership: 'invite',
+      powerLevel: 0,
+    });
+    expect(member(homeserver, '!assistants:x', claude)).toMatchObject({
+      membership: 'join',
+      powerLevel: 0,
+    });
+
+    first.stop();
+    const reopened = open(client, undefined, 'Project', assistantConfig);
+    await waitFor(
+      reopened.state,
+      (state) => state.status === 'member' && state.reconcile === 'done',
+    );
+    expect(member(homeserver, '!assistants:x', claude)).toMatchObject({membership: 'join'});
+    expect(member(homeserver, '!assistants:x', mistral)).toMatchObject({
+      membership: 'invite',
+    });
+  });
+
+  it('removes configured assistants when their OpenCloud account is not a space member', async () => {
+    const {homeserver, start, open} = setup([{userId: 'alice-id', role: 'manager'}]);
+    homeserver.addRoom({
+      id: '!assistants-removed:x',
+      alias,
+      name: 'Project',
+      creator: alice,
+      roomVersion: '12',
+      members: {[claude]: 'Claude', [mistral]: 'Mistral'},
+    });
+    const client = start();
+    await ready(client);
+    const chat = open(client, undefined, 'Project', assistantConfig);
+    await waitFor(
+      chat.state,
+      (state) => state.status === 'member' && state.reconcile === 'done',
+    );
+
+    expect(member(homeserver, '!assistants-removed:x', claude)).toMatchObject({
+      membership: 'leave',
+    });
+    expect(member(homeserver, '!assistants-removed:x', mistral)).toMatchObject({
+      membership: 'leave',
+    });
+  });
+
+  it('continues after a failed assistant invitation and reports a partial result', async () => {
+    const {homeserver, start, open} = setup([
+      {userId: 'alice-id', role: 'manager'},
+      {userId: 'assistant-id', role: 'viewer'},
+    ]);
+    homeserver.addRoom({
+      id: '!assistant-partial:x',
+      alias,
+      name: 'Project',
+      creator: alice,
+      roomVersion: '12',
+    });
+    homeserver.failNextMatching(/\/invite$/, 403, {errcode: 'M_FORBIDDEN', error: 'No'});
+    const client = start();
+    await ready(client);
+    const chat = open(client, undefined, 'Project', assistantConfig);
+    await waitFor(chat.state, (state) => state.reconcile === 'partial');
+
+    // Claude sorts first and fails; Mistral's invitation still runs.
+    expect(member(homeserver, '!assistant-partial:x', claude)).toBeUndefined();
+    expect(member(homeserver, '!assistant-partial:x', mistral)).toMatchObject({
+      membership: 'invite',
+    });
   });
 
   it('as non-moderator only invites and leaves levels, former members and name alone', async () => {

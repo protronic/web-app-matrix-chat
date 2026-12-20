@@ -15,6 +15,9 @@ const carol = '@carol:matrix.test';
 const dave = '@dave:matrix.test';
 const erin = '@erin:matrix.test';
 const frank = '@frank:matrix.test';
+const claude = '@mindroom_claude:matrix.example.org';
+const mistral = '@mindroom_mistral:matrix.example.org';
+const derivedAssistant = '@kiext:matrix.test';
 
 function actual(overrides: Partial<RoomActual> = {}): RoomActual {
   return {
@@ -221,6 +224,61 @@ describe('planReconcile', () => {
     });
   });
 
+  it('keeps assistants, invites missing ones and demotes them despite a manager collision', () => {
+    const room = actual({
+      ownPowerLevel: 60,
+      members: [
+        {userId: own, membership: 'join', powerLevel: 60},
+        {userId: claude, membership: 'join', powerLevel: 50},
+        {userId: derivedAssistant, membership: 'join', powerLevel: 0},
+      ],
+    });
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        // A coinciding ordinary manager grant must not promote the assistant.
+        {userId: claude, manager: true},
+        {userId: derivedAssistant, manager: true},
+      ],
+      assistantIds: [claude, mistral, derivedAssistant],
+      excludedUserIds: [derivedAssistant],
+    });
+
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      invite: [mistral],
+      remove: [derivedAssistant],
+      powerLevels: {[claude]: 0},
+    });
+  });
+
+  it('removes assistants like other nonmembers when the assistant account is absent', () => {
+    const room = actual({
+      members: [
+        {userId: own, membership: 'join', powerLevel: 50},
+        {userId: claude, membership: 'join', powerLevel: 0},
+        {userId: mistral, membership: 'invite', powerLevel: 0},
+      ],
+    });
+    expect(planReconcile(desired(), room)).toEqual({
+      ...noChanges,
+      remove: [claude, mistral].sort(),
+    });
+  });
+
+  it('uses the ordinary invite and power-level permissions for assistants', () => {
+    const room = actual({
+      ownPowerLevel: 60,
+      members: [
+        {userId: own, membership: 'join', powerLevel: 60},
+        {userId: claude, membership: 'join', powerLevel: 50},
+      ],
+      required: {invite: 61, kick: 50, name: 50, powerLevels: 61},
+    });
+    const wanted = desired({assistantIds: [claude, mistral]});
+    expect(planReconcile(wanted, room)).toEqual(noChanges);
+  });
+
   it('trims and updates a non-empty name only with moderator and name permission', () => {
     const wanted = desired({name: '  New name  '});
     expect(planReconcile(wanted, actual({name: 'Old name'}))).toEqual({
@@ -300,6 +358,23 @@ describe('creationPlan', () => {
     expect(creationPlan(wanted, own)).toEqual({
       invite: [bob, carol, dave].sort(),
       moderators: [bob, dave],
+    });
+  });
+
+  it('invites assistants at level zero and never invites the excluded derived account', () => {
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        {userId: bob, manager: true},
+        {userId: claude, manager: true},
+        {userId: derivedAssistant, manager: true},
+      ],
+      assistantIds: [claude, mistral, derivedAssistant],
+      excludedUserIds: [derivedAssistant],
+    });
+    expect(creationPlan(wanted, own)).toEqual({
+      invite: [bob, claude, mistral].sort(),
+      moderators: [bob],
     });
   });
 

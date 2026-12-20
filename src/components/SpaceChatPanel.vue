@@ -126,6 +126,13 @@ function startSpaceChat(current: ChatSession) {
       openCloudUserId: props.userId ?? current.ownerId,
       matrixUserId: current.userId,
     },
+    assistant:
+      props.config.ok === true
+        ? {
+            assistantUser: props.config.config.assistantUser,
+            assistantMatrixIds: props.config.config.assistantMatrixIds,
+          }
+        : undefined,
   });
 }
 

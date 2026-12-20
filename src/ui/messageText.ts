@@ -1,5 +1,6 @@
 import {fileReferenceText} from '../files/reference';
 import type {Message, MessageKind} from '../matrix/types';
+import {markdownPlainText} from './markdown';
 
 /** `$gettext` of vue3-gettext: translates and fills in `%{name}` placeholders. */
 export type Gettext = (msgid: string, parameters?: Record<string, string>) => string;
@@ -43,6 +44,34 @@ export function isRoomEvent(kind: MessageKind): boolean {
   return eventKinds.has(kind);
 }
 
+const unchangedText = (text: string): string => text;
+
+/** Text of a text message, optionally projecting only its user-authored part. */
+function textMessageHint(
+  message: Message,
+  $gettext: Gettext,
+  baseUrl?: string,
+  project: (text: string) => string = unchangedText,
+): string {
+  const reference = message.file;
+  if (!reference) return project(message.text ?? '');
+
+  const name = reference.name;
+  const label =
+    reference.kind === 'folder'
+      ? $gettext('Folder: %{name}', {name})
+      : $gettext('File: %{name}', {name});
+  if (!baseUrl) return label;
+
+  const body = message.text ?? '';
+  const userText = fileReferenceText(body, reference, baseUrl);
+  // An unchanged body means that the name/link suffix did not match. Do not
+  // repeat an untrusted body (and especially not a foreign link) in a preview.
+  if (userText === '' || userText === body) return label;
+  const projected = project(userText);
+  return projected === '' ? label : `${projected} – ${label}`;
+}
+
 /**
  * The one line that stands for a message that is not shown as text. The result
  * is plain text and is put out as such; names are never HTML.
@@ -51,23 +80,8 @@ export function hintText(message: Message, $gettext: Gettext, baseUrl?: string):
   const sender = message.senderName;
   const subject = message.subjectName ?? '';
   switch (message.kind) {
-    case 'text': {
-      const reference = message.file;
-      if (!reference) return message.text ?? '';
-
-      const name = reference.name;
-      const label =
-        reference.kind === 'folder'
-          ? $gettext('Folder: %{name}', {name})
-          : $gettext('File: %{name}', {name});
-      if (!baseUrl) return label;
-
-      const body = message.text ?? '';
-      const userText = fileReferenceText(body, reference, baseUrl);
-      // An unchanged body means that the name/link suffix did not match. Do not
-      // repeat an untrusted body (and especially not a foreign link) in a preview.
-      return userText !== '' && userText !== body ? `${userText} – ${label}` : label;
-    }
+    case 'text':
+      return textMessageHint(message, $gettext, baseUrl);
     case 'emote':
       return `* ${sender} ${message.text ?? ''}`;
     case 'image':
@@ -115,7 +129,14 @@ export function hintText(message: Message, $gettext: Gettext, baseUrl?: string):
 
 /** One line for the room list: who said what last. Line breaks become spaces. */
 export function previewText(message: Message, $gettext: Gettext, baseUrl?: string): string {
-  const text = hintText(message, $gettext, baseUrl).replace(/\s+/g, ' ').trim();
+  // Only declared formatted text opts in to Markdown. The helper retains the
+  // checked file label and body validation, and projects only recovered user
+  // text. A rejected tree deliberately falls back to the original plain text.
+  const projected =
+    message.kind === 'text' && message.formatted === true
+      ? textMessageHint(message, $gettext, baseUrl, (text) => markdownPlainText(text) ?? text)
+      : hintText(message, $gettext, baseUrl);
+  const text = projected.replace(/\s+/g, ' ').trim();
   if (message.kind === 'emote' || isRoomEvent(message.kind)) return text;
   if (message.own) return $gettext('You: %{text}', {text});
   return $gettext('%{sender}: %{text}', {sender: message.senderName, text});
