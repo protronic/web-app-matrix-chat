@@ -21,6 +21,8 @@ withDefaults(
     /** Opens the host file picker, if the host provides one. */
     pickFile?: PickAttachment;
     now: number;
+    /** Sends the stop reaction for an agent answer, if the client is available. */
+    cancelResponse?: (messageId: string) => Promise<void>;
   }>(),
   {showBack: true},
 );
@@ -96,6 +98,7 @@ function forwardSend(text: string, attachments: FileReference[]) {
       :element-room-url="elementRoomUrl"
       :file-cards="fileCards"
       :now="now"
+      :cancel-response="cancelResponse"
       @load-older="$emit('loadOlder')"
       @retry="$emit('retry', $event)"
       @discard="$emit('discard', $event)"

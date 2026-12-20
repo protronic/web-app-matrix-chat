@@ -20,6 +20,7 @@
     "chat"
   ],
   "dependencies": {
+    "marked": "18.4.2",
     "matrix-js-sdk": "45.3.0",
     "vue": "3.5.47"
   },

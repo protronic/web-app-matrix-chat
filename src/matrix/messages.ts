@@ -1,5 +1,8 @@
 import {readFileReference, type FileReference} from '../files/reference';
-import type {MessageKind} from './types';
+import type {MessageKind, StreamStatus} from './types';
+
+/** Reaction which asks MindRoom to stop the answer of the related message. */
+export const STOP_REACTION_KEY = '🛑';
 
 /** What the history needs of a Matrix event, without objects of the SDK. */
 export type RawEvent = {
@@ -20,6 +23,12 @@ export type EventDescription = {
   kind: MessageKind;
   /** Plain text; never taken from `formatted_body`. */
   text?: string;
+  /** The current content of an `m.text` or `m.notice` declares Matrix HTML formatting. */
+  formatted?: true;
+  /** Known agent answer state in the current content. */
+  streamStatus?: StreamStatus;
+  /** Normalized display name of the agent model in the current content. */
+  model?: string;
   /** Valid OpenCloud file reference in an `m.text` or `m.notice`, if present. */
   file?: FileReference;
   /** Matrix id of the member a membership entry is about, if not the sender. */
@@ -63,6 +72,37 @@ const removable = new Set([
 const text = (value: unknown): string | undefined =>
   typeof value === 'string' ? value : undefined;
 
+const record = (value: unknown): Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : {};
+
+const streamStatuses: ReadonlySet<string> = new Set([
+  'pending',
+  'streaming',
+  'approval_pending',
+  'completed',
+  'cancelled',
+  'error',
+]);
+
+function knownStreamStatus(value: unknown): StreamStatus | undefined {
+  return typeof value === 'string' && streamStatuses.has(value)
+    ? (value as StreamStatus)
+    : undefined;
+}
+
+/** Display names are untrusted: normalize them and keep the interface bounded. */
+function agentModel(content: Record<string, unknown>): string | undefined {
+  const run = record(content['io.mindroom.ai_run']);
+  const model = record(run.model);
+  const displayName = text(model.display_name);
+  if (displayName === undefined) return undefined;
+  const normalized = displayName.trim().replace(/\s+/g, ' ');
+  if (normalized === '') return undefined;
+  return Array.from(normalized).slice(0, 80).join('').trimEnd() || undefined;
+}
+
 function describeMembership(event: RawEvent): EventDescription | null {
   const membership = text(event.content.membership);
   const previous = text(event.prevContent?.membership);
@@ -102,7 +142,19 @@ export function describeEvent(event: RawEvent): EventDescription | null {
       msgtype === 'm.text' || msgtype === 'm.notice'
         ? readFileReference(event.content)
         : null;
-    return {kind, text: body, ...(file ? {file} : {})};
+    const streamStatus =
+      kind === 'text' ? knownStreamStatus(event.content['io.mindroom.stream_status']) : undefined;
+    const model = kind === 'text' ? agentModel(event.content) : undefined;
+    return {
+      kind,
+      text: body,
+      ...(file ? {file} : {}),
+      ...(kind === 'text' && event.content.format === 'org.matrix.custom.html'
+        ? {formatted: true as const}
+        : {}),
+      ...(streamStatus ? {streamStatus} : {}),
+      ...(model ? {model} : {}),
+    };
   }
   if (event.type === 'm.room.member' && event.stateKey !== undefined) {
     return describeMembership(event);

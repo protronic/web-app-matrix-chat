@@ -10,7 +10,7 @@ import type {FetchLike} from '../auth/oidc';
 import {fileReferenceContent, type FileReference} from '../files/reference';
 import {type AccessTokenSource, createAuthorizedFetch} from './authFetch';
 import {findDirectRoom, localpart} from './direct';
-import {describeEvent} from './messages';
+import {describeEvent, STOP_REACTION_KEY} from './messages';
 import {formatRoomMemberNames} from './roomName';
 import {createStore, type ReadableStore} from './store';
 import {
@@ -93,6 +93,13 @@ export type ChatClient = {
    * successful retry does not turn an earlier rejection into a resolution.
    */
   sendFileReference(roomId: string, reference: FileReference, text?: string): Promise<void>;
+  /**
+   * Asks the agent to stop the answer in this message of the selected room: sends one
+   * 🛑 reaction (`m.reaction`, `m.annotation`). Resolves once the homeserver accepted it.
+   * A second call for the same message while one is on its way or after it succeeded
+   * sends nothing and resolves; after a failure it can be tried again.
+   */
+  cancelResponse(messageId: string): Promise<void>;
   /** Sends a `failed` message of the selected room again. */
   retry(messageId: string): void;
   /** Removes a `failed` message of the selected room. */
@@ -246,6 +253,17 @@ function snapshotPowerLevel(powerLevels: SnapshotPowerLevels, userId: string): n
   return integerOr(powerLevels.content.users_default, 0);
 }
 
+/** Timeline events use events_default, not the higher state_default. */
+function snapshotCanReact(room: Room, userId: string): boolean {
+  const powerLevels = snapshotPowerLevels(room);
+  const events = asRecord(powerLevels.content.events);
+  const required = integerOr(
+    events['m.reaction'],
+    integerOr(powerLevels.content.events_default, 0),
+  );
+  return snapshotPowerLevel(powerLevels, userId) >= required;
+}
+
 type ProfileResult = {
   status: 'available' | 'missing' | 'unknown';
   displayName?: string;
@@ -294,6 +312,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
   const profileResults = new Map<string, ProfileResult>();
   /** Last event with a read request started in each room, including failed requests. */
   const readMarkersSent = new Map<string, string>();
+  /** Stop reactions which are in flight or were accepted; failures are removed. */
+  const stopReactions = new Set<string>();
   /**
    * False until the first complete answer, and while a reconnect or a limited
    * timeline makes it unsafe to distinguish new events from old ones.
@@ -317,6 +337,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     knownInvites.clear();
     loadingOlder.clear();
     readMarkersSent.clear();
+    stopReactions.clear();
     const running = client;
     client = null;
     if (running) {
@@ -481,6 +502,16 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     if (event.status === null || event.status === sdk.EventStatus.SENT) status = 'sent';
     else if (event.status === sdk.EventStatus.NOT_SENT) status = 'failed';
 
+    const replacement = event.replacingEvent();
+    const stream =
+      description.kind === 'text' &&
+      !event.isRedacted() &&
+      description.streamStatus !== undefined
+        ? {
+            status: description.streamStatus,
+            updatedAt: replacement?.getTs() ?? event.getTs(),
+          }
+        : undefined;
     const message: Message = {
       id: event.getId() ?? '',
       senderId,
@@ -488,10 +519,13 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       timestamp: event.getTs(),
       own: senderId === options.userId,
       kind: description.kind,
-      edited: !event.isRedacted() && event.replacingEvent() !== null,
+      edited: !event.isRedacted() && replacement !== null && stream === undefined,
       status,
     };
     if (description.text !== undefined) message.text = description.text;
+    if (description.formatted === true) message.formatted = true;
+    if (stream !== undefined) message.stream = stream;
+    if (description.model !== undefined) message.model = description.model;
     if (description.file !== undefined) message.file = description.file;
     if (description.subjectId !== undefined) {
       message.subjectName = event.target?.name || memberName(room, description.subjectId);
@@ -582,6 +616,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
         autoBackfill.roomId === room.roomId &&
         autoBackfill.running,
       peerWithoutAccount: peerId !== null && profileResults.get(peerId)?.status === 'missing',
+      canReact: snapshotCanReact(room, options.userId),
     };
   }
 
@@ -1210,6 +1245,64 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     return liveEvents(room).find((event) => event.getId() === messageId);
   }
 
+  /** A remote echo from another session also makes a second annotation a duplicate. */
+  function hasOwnStopReaction(room: Room, messageId: string): boolean {
+    const currentSdk = sdk;
+    if (!currentSdk) return false;
+    // The SDK collection already drops redacted and cancelled relations.
+    const relations = room.relations.getChildEventsForEvent(
+      messageId,
+      'm.annotation',
+      'm.reaction',
+    );
+    return (
+      relations?.getRelations().some((event) => {
+        if (event.getSender() !== options.userId || event.isRedacted()) return false;
+        if (event.status !== null && event.status !== currentSdk.EventStatus.SENT) return false;
+        return event.getRelation()?.key === STOP_REACTION_KEY;
+      }) ?? false
+    );
+  }
+
+  async function cancelResponse(messageId: string): Promise<void> {
+    // A concurrent caller does not wait for the first attempt: its contract is
+    // to send nothing and resolve, even if that first attempt later fails.
+    if (stopReactions.has(messageId)) return;
+    try {
+      const running = runningClient();
+      const currentSdk = sdk;
+      const room = selectedRoom();
+      const event = room ? findEvent(room, messageId) : undefined;
+      const message = room && event ? toMessage(room, event) : null;
+      if (
+        !currentSdk ||
+        !room ||
+        !message ||
+        message.status !== 'sent' ||
+        !message.id.startsWith('$')
+      ) {
+        throw new Error('The message is not sent in the selected room');
+      }
+      if (hasOwnStopReaction(room, message.id)) {
+        stopReactions.add(message.id);
+        return;
+      }
+
+      stopReactions.add(message.id);
+      try {
+        await currentSdk.sendReaction(running, room.roomId, message.id, STOP_REACTION_KEY);
+        ensureCurrent(running);
+      } catch (error) {
+        stopReactions.delete(message.id);
+        throw error;
+      }
+    } catch (error) {
+      throw safeMatrixError(error, 'The response could not be cancelled');
+    } finally {
+      queueRefresh();
+    }
+  }
+
   async function sendFileReference(
     roomId: string,
     reference: FileReference,
@@ -1385,6 +1478,8 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
 
     sendFileReference,
 
+    cancelResponse,
+
     retry(messageId) {
       const room = selectedRoom();
       const event = room && findEvent(room, messageId);
@@ -1405,8 +1500,11 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       const room = selectedRoom();
       if (!client || !room) return;
       // The latest event the homeserver knows; one that is being sent has no id there yet.
+      // Reactions are annotations, not history entries, and must not advance the read marker.
       const latest = liveEvents(room).findLast(
-        (event) => event.status === null || event.status === sdk.EventStatus.SENT,
+        (event) =>
+          event.getType() !== 'm.reaction' &&
+          (event.status === null || event.status === sdk.EventStatus.SENT),
       );
       const eventId = latest?.getId();
       if (!latest || !eventId) return;

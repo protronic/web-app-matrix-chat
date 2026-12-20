@@ -143,6 +143,13 @@
     "Browser notifications": "Benachrichtigungen im Browser",
     "Browser notifications are not supported by this browser or this connection.": "Benachrichtigungen im Browser werden in diesem Browser oder über diese Verbindung nicht unterstützt.",
     "Notifications are blocked for this site in the browser. Allow them in the browser settings for this site, for example via the icon next to the address, then turn this switch on again.": "Benachrichtigungen sind für diese Website im Browser blockiert. Erlaube sie in den Einstellungen des Browsers für diese Website, zum Beispiel über das Symbol neben der Adresse, und schalte diesen Schalter danach wieder ein.",
-    "The browser notification request was closed without a decision. Browser notifications remain off.": "Die Abfrage für Benachrichtigungen im Browser wurde ohne Entscheidung geschlossen. Benachrichtigungen im Browser bleiben aus."
+    "The browser notification request was closed without a decision. Browser notifications remain off.": "Die Abfrage für Benachrichtigungen im Browser wurde ohne Entscheidung geschlossen. Benachrichtigungen im Browser bleiben aus.",
+    "is responding …": "antwortet …",
+    "is waiting for approval": "wartet auf Freigabe",
+    "cancelled": "abgebrochen",
+    "Error": "Fehler",
+    "Cancel response": "Antwort abbrechen",
+    "Cancelling …": "Wird abgebrochen …",
+    "Cancelling failed": "Abbrechen fehlgeschlagen"
   }
 }

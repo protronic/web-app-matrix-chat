@@ -85,6 +85,20 @@ export type MockEventInput = {
   body?: string;
 };
 
+export type MockEditOptions = {
+  /** Defaults to the sender of the replaced message. */
+  sender?: string;
+  /** Explicit timestamp for the stale-answer rules; the mock clock is the default. */
+  origin_server_ts?: number;
+};
+
+export type MockReaction = {
+  eventId: string;
+  sender: string;
+  relatesTo: string;
+  key: string;
+};
+
 export type MockMemberInput = {
   /** Defaults to `join`. */
   membership?: 'join' | 'invite' | 'leave';
@@ -814,16 +828,18 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     if (!room) throw new Error(`the mock has no room ${roomId}`);
     const event = append(room, input);
     const notice = event.content.msgtype === 'm.notice';
+    const reaction = event.type === 'm.reaction';
     const threadRootId = threadRoot(event);
-    if (event.sender === userId) {
+    if (event.sender === userId && !reaction) {
       // Tuwunel stages the sender's own read with the event: no new notification
-      // and an explicit reset of counters which were already present.
+      // and an explicit reset of counters which were already present. A reaction
+      // neither notifies nor marks the room as read.
       room.notificationReadAt = stream;
       room.unread = 0;
       room.highlight = 0;
       room.threadUnread.clear();
       room.threadNotificationReadAt.clear();
-    } else if (!notice && event.state_key === undefined) {
+    } else if (!reaction && !notice && event.state_key === undefined) {
       if (threadRootId) {
         room.threadUnread.set(threadRootId, (room.threadUnread.get(threadRootId) ?? 0) + 1);
       } else {
@@ -833,6 +849,56 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     room.changedAt = stream;
     changed();
     return event;
+  }
+
+  /**
+   * Adds a MindRoom-style replacement. The new fields are present both at the
+   * top level and in `m.new_content`; the SDK applies the latter to the target.
+   */
+  function addEdit(
+    roomId: string,
+    eventId: string,
+    newContent: Record<string, unknown>,
+    options: MockEditOptions = {},
+  ): MockEvent {
+    const room = roomById(roomId);
+    const target = room.events.find((event) => event.event_id === eventId);
+    if (!target) throw new Error(`the mock has no event ${eventId} in ${roomId}`);
+    return addEvent(roomId, {
+      type: 'm.room.message',
+      sender: options.sender ?? target.sender,
+      ...(options.origin_server_ts !== undefined
+        ? {origin_server_ts: options.origin_server_ts}
+        : {}),
+      content: {
+        ...newContent,
+        'm.new_content': {...newContent},
+        'm.relates_to': {rel_type: 'm.replace', event_id: eventId},
+      },
+    });
+  }
+
+  /** Valid annotations in the room, oldest first, including fixture events. */
+  function reactions(roomId: string): MockReaction[] {
+    return roomById(roomId).events.flatMap((event) => {
+      if (event.type !== 'm.reaction') return [];
+      const relation = asRecord(event.content['m.relates_to']);
+      if (
+        relation.rel_type !== 'm.annotation' ||
+        typeof relation.event_id !== 'string' ||
+        typeof relation.key !== 'string'
+      ) {
+        return [];
+      }
+      return [
+        {
+          eventId: event.event_id,
+          sender: event.sender,
+          relatesTo: relation.event_id,
+          key: relation.key,
+        },
+      ];
+    });
   }
 
   const isState = (event: MockEvent) => event.state_key !== undefined;
@@ -908,6 +974,14 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     return integerOr(
       events[eventType],
       integerOr(powerLevels.content.state_default, 50),
+    );
+  }
+
+  function requiredTimelineEventLevel(powerLevels: MockPowerLevels, eventType: string): number {
+    const events = asRecord(powerLevels.content.events);
+    return integerOr(
+      events[eventType],
+      integerOr(powerLevels.content.events_default, 0),
     );
   }
 
@@ -1962,9 +2036,17 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
       if (segments[3] === 'm.room.encrypted') {
         return matrixError(403, 'M_FORBIDDEN', 'Encryption is disabled on this homeserver.');
       }
-      const event = append(room, {type: segments[3], content: parseBody(request)}, segments[4]);
-      if (event.sender === userId) {
-        // Tuwunel stages the sender's own read together with the event.
+      const eventType = segments[3];
+      if (
+        membershipOf(room, sender, state) !== 'join' ||
+        senderLevel < requiredTimelineEventLevel(powerLevels, eventType)
+      ) {
+        return matrixError(403, 'M_FORBIDDEN', 'Not allowed to send this event');
+      }
+      const event = append(room, {type: eventType, content: parseBody(request)}, segments[4]);
+      if (event.sender === userId && event.type !== 'm.reaction') {
+        // Tuwunel stages the sender's own read together with the event, but a
+        // reaction neither notifies nor marks the room as read.
         room.notificationReadAt = stream;
         room.unread = 0;
         room.highlight = 0;
@@ -2150,6 +2232,8 @@ export function createMockHomeserver(options: MockHomeserverOptions) {
     addRoom,
     addInvite,
     addEvent,
+    addEdit,
+    reactions,
     readElsewhere,
     roomState,
     members: memberStates,

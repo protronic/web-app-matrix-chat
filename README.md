@@ -95,6 +95,14 @@ erfolgt (Issue #27).
   Gelesen-Markierung. Beim Öffnen füllt die App eine unvollständige erste Seite automatisch auf,
   bis sie voll ist oder der Anfang erreicht ist; der Knopf lädt alles Weitere. Bearbeitete
   Nachrichten zeigen ihren aktuellen Text mit dem Hinweis „bearbeitet“.
+- **Markdown und Agenten-Antworten:** Formatierte Textnachrichten (`m.text`, `m.notice` mit
+  `format: org.matrix.custom.html`) werden aus dem Markdown in `body` dargestellt, bei Bearbeitungen
+  aus dem neuen `body`; unterstützt werden unter anderem Hervorhebungen, Code, Listen, Zitate,
+  Tabellen und Links. `formatted_body` wird nie gelesen, HTML im Markdown bleibt sichtbarer Text.
+  Laufende Antworten zeigen Status und den Modellnamen in kleiner Schrift. „Antwort abbrechen“
+  erscheint nur bei ausreichender Berechtigung und sendet genau eine 🛑-Reaktion; bei Stream-Status
+  entfällt der Hinweis „bearbeitet“. Ohne `format` sowie in Raumliste, Kopfleiste und
+  Browser-Benachrichtigungen bleibt alles reiner Text; geschrieben wird nur reiner Text.
 - **Schreiben** von Textnachrichten: Enter sendet, Umschalt+Enter beginnt eine neue Zeile. Die
   Nachricht erscheint sofort; schlägt das Senden fehl, lässt sie sich erneut senden oder verwerfen.
 - **„Im Chat teilen“** für Dateien und Ordner, auch für eine Mehrfachauswahl: Der Dialog lässt einen
@@ -267,8 +275,14 @@ sich die App dort selbst (ohne Secret).
 - **Deaktivierter oder gelöschter Space:** Der Raum bleibt bestehen.
 - **Neue Mitglieder des Space:** Sie kommen erst in den Raum, wenn ein anderes Mitglied den Tab
   öffnet; bis dahin sehen sie „kein Zugang“.
-- **Nachrichten nur als Text.** HTML aus Nachrichten wird nicht übernommen; erkannte Links sind
-  anklickbar. Geschrieben wird nur reiner Text.
+- **Formatierte Nachrichten nur aus Markdown.** `m.text` und `m.notice` mit
+  `format: org.matrix.custom.html` werden aus dem Markdown-Text in `body` dargestellt (bei
+  Bearbeitungen aus dem neuen `body`); `formatted_body` wird nie gelesen. HTML aus Nachrichten wird
+  niemals als HTML übernommen, HTML im Markdown bleibt sichtbarer Text. Ohne `format`, bei zu
+  langen oder zu tief verschachtelten Inhalten und bei Parserfehlern bleibt die Nachricht reiner
+  Text. Links sind nur `http`/`https`; Bilder werden nicht geladen, sondern als Link gezeigt.
+  Geschrieben wird nur reiner Text. Reaktionen sendet die App ausschließlich als 🛑 zum Abbrechen
+  einer Agenten-Antwort; andere Reaktionen werden nicht angezeigt.
 - **Popup-Blocker:** Blockiert der Browser das Anmeldefenster, bittet die App darum, Pop-ups für
   die Seite zu erlauben. Wird das Fenster geschlossen oder dauert die Anmeldung länger als fünf
   Minuten, bricht sie mit einem Hinweis ab.
@@ -320,7 +334,8 @@ opencloud-compose. Abhängigkeiten stehen mit exakter Version in `package.json` 
 | `pnpm run dev`                       | Build im Beobachtungsmodus                                                         |
 
 Der Build prüft sich selbst: kein WASM, kein Krypto-Code, matrix-js-sdk (45.3.0) nur im eigenen
-Chunk `sdk-*.mjs`, der erst beim Öffnen des Chats geladen wird.
+Chunk `sdk-*.mjs`, der erst beim Öffnen des Chats geladen wird. Für die Markdown-Darstellung ist
+`marked` 18.4.2 als Tokenizer eingebunden; seine HTML-Ausgabe wird nicht verwendet.
 
 ### Lizenzdatei und Release-Zip
 

@@ -479,3 +479,103 @@ describe('mock homeserver open sync counters', () => {
     expect(homeserver.maxOpenSyncs()).toBe(1);
   });
 });
+
+describe('mock homeserver agent answers and reactions', () => {
+  it('builds MindRoom edits with explicit timestamps and exposes them in sync and history', () => {
+    const homeserver = setup();
+    homeserver.addRoom({id: roomId});
+    const original = homeserver.addEvent(roomId, {
+      sender: bob,
+      origin_server_ts: 1000,
+      content: {msgtype: 'm.text', body: 'Thinking...', 'io.mindroom.stream_status': 'pending'},
+    });
+    const first = sync(homeserver);
+    const newContent = {
+      msgtype: 'm.notice',
+      body: 'Answer',
+      'io.mindroom.stream_status': 'streaming',
+      'io.mindroom.ai_run': {model: {display_name: 'Claude'}, version: 1},
+    };
+
+    const edit = homeserver.addEdit(roomId, original.event_id, newContent, {
+      origin_server_ts: 2000,
+    });
+    expect(edit).toMatchObject({
+      type: 'm.room.message',
+      sender: bob,
+      origin_server_ts: 2000,
+      content: {
+        ...newContent,
+        'm.new_content': newContent,
+        'm.relates_to': {rel_type: 'm.replace', event_id: original.event_id},
+      },
+    });
+    const next = sync(homeserver, first.next_batch);
+    expect(joined(next).timeline.events.map((event) => event.event_id)).toContain(edit.event_id);
+
+    const from = homeserver.rooms.get(roomId)!.events.length;
+    const history = request(
+      homeserver,
+      'GET',
+      roomPath(roomId, `messages?dir=b&from=t${from}&limit=20`),
+    );
+    expect(history.status).toBe(200);
+    const body = JSON.parse(history.body) as {chunk: Array<{event_id: string}>};
+    expect(body.chunk.map((event) => event.event_id)).toContain(edit.event_id);
+  });
+
+  it('accepts permitted reactions, reports them and enforces their power level', () => {
+    const homeserver = setup();
+    homeserver.addRoom({
+      id: roomId,
+      creator: bob,
+      members: {[bob]: 'Bob', [alice]: {powerLevel: 0}},
+      powerLevels: {events_default: 0, events: {'m.reaction': 0}},
+      events: [{sender: bob, body: 'Question'}],
+      unread: 1,
+    });
+    homeserver.addRoom({
+      id: '!denied:matrix.example.org',
+      creator: bob,
+      members: {[bob]: 'Bob', [alice]: {powerLevel: 0}},
+      powerLevels: {events_default: 0, events: {'m.reaction': 1}},
+    });
+    const target = homeserver.rooms
+      .get(roomId)!
+      .events.find((event) => event.content.body === 'Question')!;
+    const first = sync(homeserver);
+    const content = {
+      'm.relates_to': {rel_type: 'm.annotation', event_id: target.event_id, key: '🛑'},
+    };
+
+    const accepted = request(
+      homeserver,
+      'PUT',
+      roomPath(roomId, 'send/m.reaction/txn-stop'),
+      content,
+    );
+    expect(accepted.status).toBe(200);
+    expect(homeserver.reactions(roomId)).toEqual([
+      {
+        eventId: expect.any(String),
+        sender: alice,
+        relatesTo: target.event_id,
+        key: '🛑',
+      },
+    ]);
+    expect(homeserver.rooms.get(roomId)!.unread).toBe(1);
+    const next = sync(homeserver, first.next_batch);
+    expect(joined(next).timeline.events.some((event) => event.type === 'm.reaction')).toBe(true);
+    expect(joined(next).unread_notifications?.notification_count).toBe(1);
+
+    const denied = request(
+      homeserver,
+      'PUT',
+      roomPath('!denied:matrix.example.org', 'send/m.reaction/txn-denied'),
+      content,
+    );
+    expect(denied.status).toBe(403);
+    expect(JSON.parse(denied.body)).toMatchObject({errcode: 'M_FORBIDDEN'});
+    expect(homeserver.reactions('!denied:matrix.example.org')).toEqual([]);
+  });
+});

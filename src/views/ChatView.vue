@@ -561,6 +561,7 @@ onBeforeUnmount(() => {
             :file-cards="fileCards"
             :pick-file="pickFile ? composerPickFile : undefined"
             :now="now"
+            :cancel-response="chatClient?.cancelResponse"
             @load-older="chatClient?.loadOlder()"
             @send="sendMessage"
             @retry="chatClient?.retry($event)"
