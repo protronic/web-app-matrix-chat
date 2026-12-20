@@ -28,7 +28,7 @@ function trimEnd(address: string): string {
 }
 
 /** The address as the browser understands it, null if it is no `http` or `https` address with a host. */
-function httpAddress(text: string): string | null {
+export function httpAddress(text: string): string | null {
   let url: URL;
   try {
     url = new URL(text);

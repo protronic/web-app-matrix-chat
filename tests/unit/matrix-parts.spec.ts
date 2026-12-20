@@ -68,9 +68,117 @@ describe('describeEvent', () => {
       format: 'org.matrix.custom.html',
       formatted_body: '<b>html</b>',
     };
-    expect(message({msgtype: 'm.text', ...content})).toEqual({kind: 'text', text: 'plain'});
-    expect(message({msgtype: 'm.notice', ...content})).toEqual({kind: 'text', text: 'plain'});
+    expect(message({msgtype: 'm.text', ...content})).toEqual({
+      kind: 'text',
+      text: 'plain',
+      formatted: true,
+    });
+    expect(message({msgtype: 'm.notice', ...content})).toEqual({
+      kind: 'text',
+      text: 'plain',
+      formatted: true,
+    });
     expect(message({msgtype: 'm.emote', ...content})).toEqual({kind: 'emote', text: 'plain'});
+  });
+
+  it('sets formatted only for text and notice with the exact Matrix HTML format', () => {
+    expect(message({msgtype: 'm.text', body: 'plain'})).toEqual({kind: 'text', text: 'plain'});
+    expect(
+      message({msgtype: 'm.text', body: 'plain', format: 'text/html'}),
+    ).toEqual({kind: 'text', text: 'plain'});
+    expect(
+      message({msgtype: 'm.emote', body: 'plain', format: 'org.matrix.custom.html'}),
+    ).toEqual({kind: 'emote', text: 'plain'});
+  });
+
+  it('reads all known stream states and ignores unknown or non-string values', () => {
+    for (const status of [
+      'pending',
+      'streaming',
+      'approval_pending',
+      'completed',
+      'cancelled',
+      'error',
+    ]) {
+      expect(
+        message({msgtype: 'm.notice', body: 'answer', 'io.mindroom.stream_status': status}),
+      ).toEqual({kind: 'text', text: 'answer', streamStatus: status});
+    }
+    for (const status of ['unknown', '', null, 42, {}, ['pending']]) {
+      expect(
+        message({msgtype: 'm.text', body: 'answer', 'io.mindroom.stream_status': status}),
+      ).toEqual({kind: 'text', text: 'answer'});
+    }
+  });
+
+  it('normalizes and bounds the model name independently of the stream state', () => {
+    const run = {model: {display_name: '  Claude   Sonnet\n5.5  ', id: 7}, version: 1};
+    expect(
+      message({
+        msgtype: 'm.text',
+        body: 'answer',
+        'io.mindroom.stream_status': 'pending',
+        'io.mindroom.ai_run': run,
+      }),
+    ).toEqual({
+      kind: 'text',
+      text: 'answer',
+      streamStatus: 'pending',
+      model: 'Claude Sonnet 5.5',
+    });
+    // A bad status does not discard an otherwise valid, independent model name.
+    expect(
+      message({
+        msgtype: 'm.text',
+        body: 'answer',
+        'io.mindroom.stream_status': 'unknown',
+        'io.mindroom.ai_run': run,
+      }),
+    ).toEqual({kind: 'text', text: 'answer', model: 'Claude Sonnet 5.5'});
+
+    const longName = ` ${'a'.repeat(70)}   ${'b'.repeat(20)} `;
+    expect(
+      message({
+        msgtype: 'm.text',
+        body: 'answer',
+        'io.mindroom.ai_run': {model: {display_name: longName}},
+      }),
+    ).toEqual({
+      kind: 'text',
+      text: 'answer',
+      model: `${'a'.repeat(70)} ${'b'.repeat(9)}`,
+    });
+  });
+
+  it('ignores malformed ai_run values without losing a valid stream state', () => {
+    for (const run of [
+      null,
+      [],
+      'agent',
+      {model: null},
+      {model: 'Claude'},
+      {model: {display_name: 42}},
+      {model: {display_name: '   '}},
+    ] as unknown[]) {
+      expect(
+        message({
+          msgtype: 'm.text',
+          body: 'answer',
+          'io.mindroom.stream_status': 'streaming',
+          'io.mindroom.ai_run': run,
+        }),
+      ).toEqual({kind: 'text', text: 'answer', streamStatus: 'streaming'});
+    }
+  });
+
+  it('keeps a MindRoom reply relation without rel_type a normal message', () => {
+    expect(
+      message({
+        msgtype: 'm.text',
+        body: 'Thinking...',
+        'm.relates_to': {'io.mindroom.in_reply_to': {event_id: '$question'}},
+      }),
+    ).toEqual({kind: 'text', text: 'Thinking...'});
   });
 
   it('reads a valid file reference from text and notice messages', () => {
@@ -128,9 +236,23 @@ describe('describeEvent', () => {
     expect(kindOf('org.matrix.msc3381.poll.start')).toBe('poll');
   });
 
-  it('describes a redacted message as removed', () => {
+  it('describes a redacted message as removed, without agent fields', () => {
     expect(describeEvent(event({redacted: true}))).toEqual({kind: 'removed'});
     expect(describeEvent(event({type: 'm.sticker', redacted: true}))).toEqual({kind: 'removed'});
+    expect(
+      describeEvent(
+        event({
+          redacted: true,
+          content: {
+            msgtype: 'm.text',
+            body: 'secret',
+            format: 'org.matrix.custom.html',
+            'io.mindroom.stream_status': 'pending',
+            'io.mindroom.ai_run': {model: {display_name: 'Claude'}},
+          },
+        }),
+      ),
+    ).toEqual({kind: 'removed'});
   });
 
   it('hides edits, reactions and technical events', () => {
@@ -139,7 +261,17 @@ describe('describeEvent', () => {
         event({content: {msgtype: 'm.text', body: '* new'}, relationType: 'm.replace'}),
       ),
     ).toBeNull();
-    for (const type of ['m.reaction', 'm.room.redaction', 'm.call.candidates', 'm.poll.response']) {
+    for (const type of [
+      'm.reaction',
+      'm.room.redaction',
+      'm.call.candidates',
+      'm.poll.response',
+      'io.mindroom.active_runs',
+      'io.mindroom.accounts',
+      'io.mindroom.router',
+      'io.mindroom.server',
+      'io.mindroom.thread_mode',
+    ]) {
       expect(describeEvent(event({type}))).toBeNull();
     }
     for (const type of ['m.room.power_levels', 'm.room.join_rules', 'm.room.encryption']) {

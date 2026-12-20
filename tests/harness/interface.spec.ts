@@ -354,7 +354,9 @@ test.describe('history', () => {
     await signIn(page);
 
     const texts = page.getByTestId('matrix-chat-message-text');
-    await expect(texts.nth(0)).toHaveText(html);
+    // Declared Matrix formatting now uses the Markdown element tree. Raw HTML
+    // in its body is still literal text, never a DOM element.
+    await expect(page.getByTestId('matrix-chat-message-markdown')).toHaveText(html);
     await expect(page.getByTestId('matrix-chat-room-title')).toHaveText('<b>Alpha</b>');
     await expect(messages(page).filter({hasText: html})).toContainText('<i>Bob</i>');
     const view = page.getByTestId('matrix-chat');
@@ -362,7 +364,7 @@ test.describe('history', () => {
     expect(await page.evaluate(() => (window as {__xss?: number}).__xss)).toBeUndefined();
 
     // `http` and `https` addresses are links in a new tab; everything else stays text.
-    const links = texts.nth(1).getByRole('link');
+    const links = texts.nth(0).getByRole('link');
     await expect(links).toHaveText(['https://example.org/a?b=1&c=', 'http://localhost:1/x_(y)']);
     await expect(links.nth(0)).toHaveAttribute('href', 'https://example.org/a?b=1&c=');
     for (const link of await links.all()) {
@@ -370,10 +372,10 @@ test.describe('history', () => {
       await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
     }
     // The text is complete and keeps its line break.
-    expect(await texts.nth(1).evaluate((element) => element.textContent)).toBe(
+    expect(await texts.nth(0).evaluate((element) => element.textContent)).toBe(
       'See https://example.org/a?b=1&c=<2>. Not javascript:alert(1) or ftp://example.org/x\nSecond line (http://localhost:1/x_(y)).',
     );
-    expect(await texts.nth(1).evaluate((element) => getComputedStyle(element).whiteSpace)).toMatch(
+    expect(await texts.nth(0).evaluate((element) => getComputedStyle(element).whiteSpace)).toMatch(
       /^pre-wrap|^preserve/,
     );
   });

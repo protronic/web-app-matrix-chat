@@ -14,7 +14,8 @@ Stand: „Step 3“ (Dateien im Chat, Issue #13) ist in der App umgesetzt (Verwe
 teilen“ und Anhängen im Schreibfeld). „Step 4“ (Benachrichtigungen und Abschluss) ist vollständig
 umgesetzt (Issues #23–#26: Abgleich im Hintergrund ohne SDK, Kopfleiste mit Symbol und Zähler,
 Browser-Benachrichtigungen sowie Abschluss mit Lizenzdatei, Release-Zip und README). Die Abnahme am
-Demo-Stack ist erfolgt (Issue #27, geschlossen).
+Demo-Stack ist erfolgt (Issue #27, geschlossen). Issue #35 (Antworten von KI-Agenten: Markdown,
+Laufzustand und Abbrechen) ist in der App umgesetzt.
 
 ## Rahmen
 - Zielplattform: OpenCloud 9.3 (Web 9.0.0, `web-pkg` und Extension-SDK 9.0.0; Quelle:
@@ -45,6 +46,9 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
 - Zugriffstoken nie in Adressen, Protokollausgaben oder Fehlermeldungen.
 - Abhängigkeiten mit exakter Version, pnpm mit `pnpm-lock.yaml`. Node 24 und pnpm 11.9.0 wie im
   Build von opencloud-compose.
+- Nachrichtenformatierung nur aus `body` (Markdown) über den Tokenizer von `marked`, nie dessen
+  HTML-Ausgabe; im Zweifel bleibt Text unformatiert. Reaktionen sendet die App nur als 🛑 zum
+  Abbrechen einer Agenten-Antwort.
 - Reine Logik (Anmeldung, Zustände, Formatierung) ohne Vue schreiben und mit Unit-Tests abdecken.
 - Code und Kommentare englisch, Oberflächentexte deutsch und englisch.
 
@@ -115,7 +119,14 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   (`oc-button`, `oc-list`, `oc-textarea`, `oc-text-input`, `oc-spinner`, `oc-icon`, `oc-avatar`, …)
   und `router-link`; nichts davon wird importiert (weder Design-System noch vue-router gehören ins
   Bundle, vue-router teilt OpenCloud nicht mit Extensions). Farben nur über `--oc-role-*`.
-  Nachrichten nur über Text-Interpolation, kein `v-html`.
+  Nachrichten nur über Text-Interpolation beziehungsweise bei `formatted` über den Knotenbaum aus
+  `src/ui/markdown.ts` in `MarkdownContent.vue`; kein `v-html`, kein `innerHTML`, `formatted_body`
+  wird nie gelesen.
+- `src/components/MarkdownContent.vue`: rendert den Knotenbaum aus `src/ui/markdown.ts` über
+  Vue-Elemente.
+- `src/components/MessageItem.vue`: zeigt bei Agenten-Antworten den Stream-Hinweis und den
+  Modellnamen in kleiner Schrift; nur bei `Timeline.canReact` erscheint der Knopf
+  „Antwort abbrechen“.
 - `src/components/HeaderChatIndicator.vue`: Kopfleisten-Symbol mit Zähler und Klick zum Öffnen der
   Ansicht beziehungsweise – wenn keine Einladung offen ist – des einzigen Raums mit Ungelesenem.
 - `src/components/MessageComposer.vue`: Knopf „Datei aus OpenCloud anhängen“ und Liste der
@@ -138,9 +149,15 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   `src/composables/useChatSession.ts` kennt `onSessionChange` für Sitzungsänderungen im selben Tab.
 - `src/ui/`: Logik der Oberfläche ohne Vue: `links.ts` (Linkerkennung), `format.ts` (Zeit, Datum),
   `element.ts` (Adressen nach Element Web), `messageText.ts` (Hinweis je Nachrichtenart, Vorschau),
-  `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter), `headerLabel.ts` (Zählertext der
-  Kopfleiste, über 99 `99+`), `panelHeight.ts` (verfügbare Höhe des Space-Tabs aus Container,
-  Padding und Offset).
+  `markdown.ts` (`parseMarkdown`: reine Funktion ohne Vue, eigener Knotenbaum nur aus dem
+  Tokenizer/Lexer von `marked`, nie dessen HTML-Ausgabe; `MARKDOWN_MAX_LENGTH` = 20.000 und
+  `MARKDOWN_MAX_DEPTH` = 8, darüber oder bei Fehler Rückfall auf reinen Text; Links nur
+  `http`/`https` wie in `links.ts`, Bilder als Link ohne Laden; `markdownLinks` liefert die Ziele
+  für Dateikarten), `streamStatus.ts` (`streamHint`, `isResponding`: „antwortet …“ bei
+  `pending`/`streaming`, nach fünf Minuten ohne Bearbeitung nicht mehr; „wartet auf Freigabe“,
+  „abgebrochen“, „Fehler“), `userSearch.ts` (verzögerte Benutzersuche und Graph-Adapter),
+  `headerLabel.ts` (Zählertext der Kopfleiste, über 99 `99+`), `panelHeight.ts` (verfügbare Höhe
+  des Space-Tabs aus Container, Padding und Offset).
   `src/composables/useStore.ts` verbindet den Speicher aus `src/matrix/` mit Vue.
 - `src/space/`: Logik des Space-Raums ohne Vue: `alias.ts` (Alias aus der Space-Id), `members.ts`
   (Mitglieder des Space aus den Berechtigungen, Gruppen aufgelöst), `graphDirectory.ts`
@@ -164,16 +181,22 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   stets aus der eigenen Basisadresse und der geprüften Id neu aufgebaut, niemals aus einer
   Nachricht übernommen.
 - `src/matrix/`: Matrix-Client ohne Vue. `client.ts` startet matrix-js-sdk (`startChatClient`),
-  hält den Zustand aktuell und bietet `sendFileReference`; `Message.file` trägt die geprüfte
-  Referenz. `startChatClient` meldet über `onNotification` neue Live-Nachrichten und Einladungen
+  hält den Zustand aktuell und bietet `sendFileReference` sowie `cancelResponse(messageId)`;
+  `Message.file` trägt die geprüfte Referenz. `Message.formatted`, `Message.stream` (`status`,
+  `updatedAt`) und `Message.model` beschreiben formatierten Text und Agenten-Antworten;
+  `Timeline.canReact` gibt an, ob das Power-Level für `m.reaction` ausreicht.
+  `startChatClient` meldet über `onNotification` neue Live-Nachrichten und Einladungen
   nach der ersten fertigen Synchronisation; `NotificationCandidate` in `types.ts` beschreibt die
   SDK-freie Datenform. Gezählt ist, was `getPushActionsForEvent(...).notify` meldet. Ausgenommen
   sind Nachladen, lokale Echos, Spaces, Bearbeitungen und beim Start offene Einladungen. Für den
   Space-Tab kennt er Alias-Auflösung, das Anlegen des Space-Raums, eine Momentaufnahme (Mitglieder,
   Stufen, Name) sowie Funktionen zum Einladen und Entfernen, Setzen
   der Stufen und Umbenennen. `types.ts` beschreibt ihn (Räume, Einladungen, Verlauf), `store.ts`
-  ist der beobachtbare Speicher, `messages.ts` bildet Ereignisse auf Nachrichtenarten ab,
-  `media.ts` lädt Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und
+  ist der beobachtbare Speicher. `messages.ts` bildet Ereignisse auf Nachrichtenarten ab und liest
+  bei MindRoom `io.mindroom.stream_status` (maßgeblich ist die letzte Bearbeitung) sowie
+  `io.mindroom.ai_run.model.display_name`; bei Stream-Status entfällt der Hinweis `edited`.
+  Eigene MindRoom-Ereignisse und -Zustände (`io.mindroom.*`) werden ignoriert. `media.ts` lädt
+  Medien mit Token als `blob:`, `direct.ts` bildet Direktnachrichten-Adressen und
   findet vorhandene Räume, `roomName.ts` verknüpft Mitgliedsnamen sprachneutral. Ältere
   Nachrichten lädt `client.ts` mit `paginateEventTimeline`, nicht mit `scrollback`: Nur so
   gelangen die Mitglieds-Ereignisse aus `/messages` in den Zustand, aus dem die Absendernamen
@@ -181,8 +204,11 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   gewöhnliche Nachrichten im Verlauf; `markRead` setzt auch die Thread-Zähler zurück (Tuwunel
   liefert sie wegen `unread_thread_notifications` getrennt, das SDK summiert sie) und sendet je
   neuestem Ereignis höchstens eine Leseanfrage, ohne bei wiederholtem Aufruf erneut zu
-  aktualisieren. Nur `sdk.ts` importiert das SDK und wird per `import()`
-  geladen; außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das SDK bekommt nie ein Token:
+  aktualisieren. `cancelResponse(messageId)` sendet genau eine 🛑-Reaktion (`m.reaction`,
+  `m.annotation`) über `sendReaction` in `sdk.ts`; der Knopf erscheint nur bei `canReact`. Andere
+  Reaktionen sendet die App nicht, Reaktionen anderer zeigt sie nicht. Nur `sdk.ts` importiert das
+  SDK und wird per `import()` geladen; außerhalb von `src/matrix/` gibt es keine SDK-Objekte. Das
+  SDK bekommt nie ein Token:
   `authFetch.ts` setzt es je Anfrage aus der Sitzung ein und erneuert es. `no-crypto.ts` ersetzt
   im Build die Verschlüsselung des SDK (`vite.config.ts`).
 - `src/notify/`: Abgleich im Hintergrund ohne Vue und ohne SDK (importiert weder Vue noch
@@ -224,11 +250,15 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   sie darf nicht `oidc-callback.html` heißen, Dateien dieses Namens schreibt OpenCloud um.
 - `tests/mocks/homeserver.ts`: nachgebildeter Homeserver (OIDC-Server von Tuwunel, `/sync` und die
   Endpunkte des Chats) für Unit-Tests (als `fetch`) und Harness (Fixture `homeserver`); Räume,
-  Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`. Für Space-Räume kennt er
-  Aliase, Raumversion 12, Stufenprüfung sowie `roomState`/`members`. Mit `lazy_load_members`
-  verhält er sich wie Tuwunel 2.1.1: `/sync` liefert im Zustand nur die Mitglieder, die im
-  Ausschnitt vorkommen, `/messages` die Mitglieds-Ereignisse der Absender im Feld `state`
-  (Option `elementHacks` wie das in offiziellen Images aktive Feature `element_hacks`).
+  Nachrichten und Einladungen über `addRoom`, `addEvent`, `addInvite`.
+  `addEdit(roomId, eventId, newContent, options?)` baut eine Bearbeitung wie MindRoom;
+  `reactions(roomId)` listet gesendete Reaktionen. `PUT /send` prüft Mitgliedschaft und
+  Power-Level.
+  Für Space-Räume kennt er Aliase, Raumversion 12, Stufenprüfung sowie `roomState`/`members`. Mit
+  `lazy_load_members` verhält er sich wie Tuwunel 2.1.1: `/sync` liefert im Zustand nur die
+  Mitglieder, die im Ausschnitt vorkommen, `/messages` die Mitglieds-Ereignisse der Absender im
+  Feld `state` (Option `elementHacks` wie das in offiziellen Images aktive Feature
+  `element_hacks`).
   `/sync` liefert `unread_notifications` wie Tuwunel nur bei Timeline-Ereignissen oder
   vorgerücktem Lesezeiger (Felder optional, bei `limit: 0` still), beachtet Timeline-/State-
   Typfilter und meldet Einladungen inkrementell nur neu; `threadUnread` hält die Thread-Zähler bei
@@ -244,7 +274,8 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   und Benutzer für Unit-Tests und Harness.
 - `tests/mocks/driveItems.ts`: nachgebildete Graph-Ressourcen für Dateikarten in Unit-Tests und
   Harness.
-- `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`).
+- `tests/unit/`: Unit-Tests (Vitest, reines Node, `*.spec.ts`); `markdown.spec.ts` und
+  `stream-status.spec.ts` prüfen Markdown und Stream-Zustände.
 - `tests/harness/`: Seite, die die Ansichten ohne OpenCloud lädt (`runtime.ts` bildet die
   Laufzeitumgebung nach: Übersetzungen, Design-System mit den Farben des Themes aus `themes.ts`,
   Router mit der Route im Fragment; Optionen in der Query: `lang`, `theme=dark`, `homeserverUrl`,
@@ -263,6 +294,7 @@ Demo-Stack ist erfolgt (Issue #27, geschlossen).
   Padding, `.sidebar-panel__body-content` und dem Flex-Wrapper ohne feste Höhe nach.
   `tests/harness/space-layout.spec.ts` prüft daran langen Verlauf, Scrollen und Größenänderungen.
   `tests/harness/threads.spec.ts` prüft Thread-Nachrichten in Ansicht, Space-Tab und Kopfleiste.
+  `tests/harness/agent.spec.ts` prüft Markdown, laufende Antworten und das Abbrechen.
   Der Dialog wird in `tests/harness/share.spec.ts` geprüft, Dateikarten in weiteren Browser-Tests in
   `tests/harness/` und das Anhängen in `tests/harness/attach.spec.ts`. Die Query-Option
   `pickFile=<JSON-Array>` bildet die Dateiauswahl nach: Objekte liefern nacheinander Ressourcen,

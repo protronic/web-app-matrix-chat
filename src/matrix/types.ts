@@ -77,6 +77,21 @@ export type MessageStatus =
   /** Not sent; `retry` sends it again, `discard` removes it. */
   | 'failed';
 
+/** State of an agent answer as MindRoom reports it in `io.mindroom.stream_status`. */
+export type StreamStatus =
+  | 'pending'
+  | 'streaming'
+  | 'approval_pending'
+  | 'completed'
+  | 'cancelled'
+  | 'error';
+
+export type MessageStream = {
+  status: StreamStatus;
+  /** Time of the latest edit, of the message itself if there is none (milliseconds). */
+  updatedAt: number;
+};
+
 export type Message = {
   /** Id of the event. A message that is being sent has a temporary id, which changes once it is sent. */
   id: string;
@@ -90,11 +105,17 @@ export type Message = {
   kind: MessageKind;
   /** Plain text, for the kinds that say so. Never HTML. */
   text?: string;
+  /** The current content of an `m.text` or `m.notice` declares Matrix HTML formatting. */
+  formatted?: true;
+  /** Agent answer state reported by MindRoom, if the current content has a known one. */
+  stream?: MessageStream;
+  /** Normalized display name of the agent model, independent of the answer state. */
+  model?: string;
   /** Valid OpenCloud file or folder reference carried by this text message. */
   file?: FileReference;
   /** Display name of the member a membership entry is about, if not the sender. */
   subjectName?: string;
-  /** The text was edited after it was sent. */
+  /** The text was edited after it was sent; streamed agent edits are not marked this way. */
   edited: boolean;
   status: MessageStatus;
 };
@@ -134,6 +155,8 @@ export type Timeline = {
   autoLoading: boolean;
   /** The invited DM peer has no Matrix account (profile answered 404 M_NOT_FOUND). */
   peerWithoutAccount: boolean;
+  /** The signed-in user's power level allows sending `m.reaction` in this room. */
+  canReact: boolean;
 };
 
 export type SpaceRoomMember = {

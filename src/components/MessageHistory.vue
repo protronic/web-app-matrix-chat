@@ -14,8 +14,10 @@ const props = defineProps<{
   elementRoomUrl?: string;
   /** OpenCloud address and resource lookup for file cards, if available. */
   fileCards?: FileCardContext;
-  /** The current time, for "today" and "yesterday". */
+  /** The current time, for date labels and streamed answer hints. */
   now: number;
+  /** Sends the stop reaction for an agent answer, if the client is available. */
+  cancelResponse?: (messageId: string) => Promise<void>;
 }>();
 
 const emit = defineEmits<{
@@ -208,6 +210,9 @@ onBeforeUnmount(() => {
             :show-sender="row.showSender"
             :element-room-url="elementRoomUrl"
             :file-cards="fileCards"
+            :now="now"
+            :can-react="timeline.canReact"
+            :cancel-response="cancelResponse"
             @retry="$emit('retry', $event)"
             @discard="$emit('discard', $event)"
           />

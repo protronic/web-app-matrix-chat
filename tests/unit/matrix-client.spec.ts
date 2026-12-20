@@ -12,6 +12,7 @@ import {
   type FileReference,
 } from '../../src/files/reference';
 import {type ChatClient, type ChatClientOptions, startChatClient} from '../../src/matrix/client';
+import {STOP_REACTION_KEY} from '../../src/matrix/messages';
 import type {ChatState, NotificationCandidate} from '../../src/matrix/types';
 import {createMockHomeserver, type MockHomeserver} from '../mocks/homeserver';
 
@@ -31,6 +32,7 @@ const reference: FileReference = {
 const alice = '@alice:matrix.example.org';
 const bob = '@bob:matrix.example.org';
 const carol = '@carol:matrix.example.org';
+const agent = '@mindroom:matrix.example.org';
 const others = {[bob]: 'Bob', [carol]: 'Carol'};
 
 function memoryStorage(): KeyValueStorage {
@@ -186,6 +188,10 @@ async function outcome(promise: Promise<void>): Promise<unknown> {
 }
 const sendRequests = (homeserver: MockHomeserver) =>
   homeserver.requests.filter((request) => request.method === 'PUT' && /\/send\//.test(request.url));
+const reactionRequests = (homeserver: MockHomeserver) =>
+  homeserver.requests.filter(
+    (request) => request.method === 'PUT' && /\/send\/m\.reaction\//.test(request.url),
+  );
 const createRoomRequests = (homeserver: MockHomeserver) =>
   homeserver.requests.filter(
     (request) => request.method === 'POST' && /\/createRoom$/.test(request.url),
@@ -1304,7 +1310,13 @@ describe('history', () => {
       content: {
         msgtype: 'm.text',
         body: '* Hello',
-        'm.new_content': {msgtype: 'm.text', body: 'Hello', formatted_body: '<b>Hello</b>'},
+        format: 'text/html',
+        'm.new_content': {
+          msgtype: 'm.text',
+          body: 'Hello',
+          format: 'org.matrix.custom.html',
+          formatted_body: '<b>Hello</b>',
+        },
         'm.relates_to': {rel_type: 'm.replace', event_id: original.event_id},
       },
     });
@@ -1313,11 +1325,182 @@ describe('history', () => {
       id: original.event_id,
       kind: 'text',
       text: 'Hello',
+      formatted: true,
       edited: true,
     });
     // The edit itself is no entry of its own, in the history and in the list.
     expect(texts(state).filter((text) => text?.includes('Hel'))).toEqual(['Hello']);
     expect(state.rooms[0].lastMessage).toMatchObject({text: 'Hello', edited: true});
+  });
+
+  it('shows a MindRoom answer through pending, streaming and completed edits', async () => {
+    const {homeserver, start} = setup();
+    const base = 1_760_000_100_000;
+    const run = {
+      model: {display_name: '  Claude   Sonnet 5.5  ', id: 'claude-sonnet'},
+      version: 1,
+    };
+    homeserver.addRoom({id: '!a:x', name: 'Alpha', members: {[agent]: 'MindRoom'}});
+    const original = homeserver.addEvent('!a:x', {
+      sender: agent,
+      origin_server_ts: base,
+      content: {
+        msgtype: 'm.text',
+        body: 'Thinking...',
+        format: 'org.matrix.custom.html',
+        'io.mindroom.stream_status': 'pending',
+        'io.mindroom.ai_run': run,
+        'm.relates_to': {'io.mindroom.in_reply_to': {event_id: '$question'}},
+      },
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    const answer = (state: ChatState) =>
+      state.timeline?.messages.find((message) => message.id === original.event_id);
+
+    let state = await until(client, (current) => answer(current)?.stream?.status === 'pending');
+    expect(answer(state)).toMatchObject({
+      kind: 'text',
+      text: 'Thinking...',
+      formatted: true,
+      model: 'Claude Sonnet 5.5',
+      edited: false,
+      stream: {status: 'pending', updatedAt: base},
+    });
+
+    const streaming = homeserver.addEdit(
+      '!a:x',
+      original.event_id,
+      {
+        msgtype: 'm.notice',
+        body: 'Die Zahl war **4711**.',
+        format: 'org.matrix.custom.html',
+        'io.mindroom.stream_status': 'streaming',
+        'io.mindroom.ai_run': run,
+      },
+      {origin_server_ts: base + 1000},
+    );
+    state = await until(
+      client,
+      (current) =>
+        answer(current)?.text === 'Die Zahl war **4711**.' &&
+        answer(current)?.stream?.status === 'streaming',
+    );
+    expect(answer(state)).toMatchObject({
+      kind: 'text',
+      text: 'Die Zahl war **4711**.',
+      formatted: true,
+      model: 'Claude Sonnet 5.5',
+      edited: false,
+      stream: {status: 'streaming', updatedAt: streaming.origin_server_ts},
+    });
+
+    const completed = homeserver.addEdit(
+      '!a:x',
+      original.event_id,
+      {
+        msgtype: 'm.text',
+        body: 'Die Zahl ist 4711.',
+        format: 'org.matrix.custom.html',
+        'io.mindroom.stream_status': 'completed',
+        'io.mindroom.ai_run': run,
+      },
+      {origin_server_ts: base + 2000},
+    );
+    state = await until(
+      client,
+      (current) =>
+        answer(current)?.text === 'Die Zahl ist 4711.' &&
+        answer(current)?.stream?.status === 'completed',
+    );
+    expect(answer(state)).toMatchObject({
+      kind: 'text',
+      text: 'Die Zahl ist 4711.',
+      formatted: true,
+      model: 'Claude Sonnet 5.5',
+      edited: false,
+      stream: {status: 'completed', updatedAt: completed.origin_server_ts},
+    });
+    expect(state.timeline?.messages.filter((message) => message.id === original.event_id)).toHaveLength(1);
+  });
+
+  it('uses the newest edit and its timestamp when several edits share one sync', async () => {
+    const {homeserver, start} = setup();
+    const base = 1_760_000_200_000;
+    homeserver.addRoom({id: '!batch:x'});
+    const original = homeserver.addEvent('!batch:x', {
+      sender: agent,
+      origin_server_ts: base,
+      content: {msgtype: 'm.text', body: 'Thinking...', 'io.mindroom.stream_status': 'pending'},
+    });
+    // Arrival order and timestamp order differ: the SDK must compare the edits.
+    homeserver.addEdit(
+      '!batch:x',
+      original.event_id,
+      {msgtype: 'm.text', body: 'Newest', 'io.mindroom.stream_status': 'completed'},
+      {origin_server_ts: base + 2000},
+    );
+    homeserver.addEdit(
+      '!batch:x',
+      original.event_id,
+      {msgtype: 'm.notice', body: 'Older', 'io.mindroom.stream_status': 'streaming'},
+      {origin_server_ts: base + 1000},
+    );
+
+    const client = start();
+    await ready(client);
+    client.selectRoom('!batch:x');
+    const state = await until(client, (current) => {
+      const message = current.timeline?.messages.find((entry) => entry.id === original.event_id);
+      return message?.text === 'Newest' && message.stream?.status === 'completed';
+    });
+    expect(state.timeline?.messages.find((entry) => entry.id === original.event_id)).toMatchObject({
+      text: 'Newest',
+      edited: false,
+      stream: {status: 'completed', updatedAt: base + 2000},
+    });
+  });
+
+  it('applies a streamed edit when the answer is backfilled from history', async () => {
+    const {homeserver, start} = setup();
+    const base = 1_760_000_300_000;
+    homeserver.addRoom({id: '!history:x'});
+    const original = homeserver.addEvent('!history:x', {
+      sender: agent,
+      origin_server_ts: base,
+      content: {msgtype: 'm.text', body: 'Thinking...', 'io.mindroom.stream_status': 'pending'},
+    });
+    const completed = homeserver.addEdit(
+      '!history:x',
+      original.event_id,
+      {msgtype: 'm.text', body: 'Completed later', 'io.mindroom.stream_status': 'completed'},
+      {origin_server_ts: base + 1000},
+    );
+    homeserver.addEvent('!history:x', {
+      sender: bob,
+      origin_server_ts: base + 2000,
+      body: 'Newest live event',
+    });
+    const client = start({initialSyncLimit: 1, pageSize: 10});
+    await ready(client);
+    client.selectRoom('!history:x');
+    expect(
+      client.state.getSnapshot().timeline?.messages.some(
+        (message) => message.id === original.event_id,
+      ),
+    ).toBe(false);
+
+    await client.loadOlder();
+    const state = await until(client, (current) => {
+      const message = current.timeline?.messages.find((entry) => entry.id === original.event_id);
+      return message?.text === 'Completed later' && message.stream?.status === 'completed';
+    });
+    expect(state.timeline?.messages.find((entry) => entry.id === original.event_id)).toMatchObject({
+      text: 'Completed later',
+      edited: false,
+      stream: {status: 'completed', updatedAt: completed.origin_server_ts},
+    });
   });
 
   it('shows a removed message as removed, without its text', async () => {
@@ -1342,6 +1525,55 @@ describe('history', () => {
     expect(removed).toMatchObject({id: secret.event_id, senderName: 'Bob', edited: false});
     expect(removed.text).toBeUndefined();
     expect(JSON.stringify(state)).not.toContain('Not for everyone');
+  });
+});
+
+describe('reaction permission', () => {
+  it('uses the reaction level, events_default and privileged creators on every refresh', async () => {
+    const {homeserver, start} = setup();
+    const add = (id: string, powerLevels: Record<string, unknown>) =>
+      homeserver.addRoom({
+        id,
+        creator: bob,
+        members: {[bob]: 'Bob', [alice]: {powerLevel: 0}},
+        powerLevels,
+      });
+    add('!default-allowed:x', {events_default: 0});
+    add('!default-denied:x', {events_default: 1});
+    add('!specific-allowed:x', {events_default: 50, events: {'m.reaction': 0}});
+    add('!specific-denied:x', {events_default: 0, events: {'m.reaction': 1}});
+    homeserver.addRoom({
+      id: '!creator:x',
+      creator: alice,
+      roomVersion: '12',
+      members: {[bob]: 'Bob'},
+      powerLevels: {events_default: 0, events: {'m.reaction': 100}},
+    });
+    const client = start();
+    await ready(client);
+
+    for (const [roomId, allowed] of [
+      ['!default-allowed:x', true],
+      ['!default-denied:x', false],
+      ['!specific-allowed:x', true],
+      ['!specific-denied:x', false],
+      ['!creator:x', true],
+    ] as const) {
+      client.selectRoom(roomId);
+      expect(client.state.getSnapshot().timeline?.canReact).toBe(allowed);
+    }
+
+    client.selectRoom('!default-denied:x');
+    homeserver.addEvent('!default-denied:x', {
+      type: 'm.room.power_levels',
+      sender: bob,
+      state_key: '',
+      content: {events_default: 0, users: {[alice]: 0}},
+    });
+    await until(
+      client,
+      (state) => state.timeline?.roomId === '!default-denied:x' && state.timeline.canReact,
+    );
   });
 });
 
@@ -1446,6 +1678,202 @@ describe('sending', () => {
     expect(homeserver.requests.filter((request) => request.method !== 'GET')).toEqual([
       expect.objectContaining({url: expect.stringContaining('/filter')}),
     ]);
+  });
+});
+
+describe('cancel response', () => {
+  it('sends exactly one stop reaction with the annotation content and hides its echo', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x', name: 'Alpha'});
+    const original = homeserver.addEvent('!a:x', {
+      sender: agent,
+      content: {msgtype: 'm.text', body: 'Thinking...', 'io.mindroom.stream_status': 'pending'},
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    const before = client.state.getSnapshot().timeline?.messages.length;
+
+    await client.cancelResponse(original.event_id);
+    await client.cancelResponse(original.event_id);
+
+    expect(reactionRequests(homeserver)).toHaveLength(1);
+    expect(JSON.parse(reactionRequests(homeserver)[0].body ?? '{}')).toEqual({
+      'm.relates_to': {
+        rel_type: 'm.annotation',
+        event_id: original.event_id,
+        key: STOP_REACTION_KEY,
+      },
+    });
+    expect(homeserver.reactions('!a:x')).toEqual([
+      {
+        eventId: expect.any(String),
+        sender: alice,
+        relatesTo: original.event_id,
+        key: STOP_REACTION_KEY,
+      },
+    ]);
+    expect(client.state.getSnapshot().timeline?.messages.length).toBe(before);
+  });
+
+  it('resolves a second call while the first request is still in flight', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x'});
+    const original = homeserver.addEvent('!a:x', {sender: agent, body: 'Thinking...'});
+    let attempts = 0;
+    let release!: () => void;
+    let markStarted!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const started = new Promise<void>((resolve) => (markStarted = resolve));
+    const client = start({
+      fetch: async (input, init) => {
+        if (init?.method === 'PUT' && /\/send\/m\.reaction\//.test(String(input))) {
+          attempts += 1;
+          markStarted();
+          await held;
+        }
+        return homeserver.fetch(input, init);
+      },
+    });
+    await ready(client);
+    client.selectRoom('!a:x');
+
+    const first = client.cancelResponse(original.event_id);
+    await started;
+    try {
+      await expect(client.cancelResponse(original.event_id)).resolves.toBeUndefined();
+      expect(attempts).toBe(1);
+    } finally {
+      release();
+    }
+    await first;
+    expect(attempts).toBe(1);
+    expect(homeserver.reactions('!a:x')).toHaveLength(1);
+  });
+
+  it('allows a retry after a safe failure and never sends a duplicate after success', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x'});
+    const original = homeserver.addEvent('!a:x', {sender: agent, body: 'Thinking...'});
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+    homeserver.failNextMatching(/\/send\/m\.reaction\//, 403, {
+      errcode: 'M_FORBIDDEN',
+      error: 'Not now; first-access',
+    });
+
+    const failure = await outcome(client.cancelResponse(original.event_id));
+    expect(failure).toBeInstanceOf(Error);
+    expect((failure as Error).message).toBe('The response could not be cancelled');
+    expect(String(failure)).not.toContain('first-access');
+    expect(JSON.stringify(failure)).not.toContain('first-access');
+    expect(homeserver.reactions('!a:x')).toEqual([]);
+
+    await client.cancelResponse(original.event_id);
+    await client.cancelResponse(original.event_id);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(reactionRequests(homeserver)).toHaveLength(2);
+    expect(homeserver.reactions('!a:x')).toHaveLength(1);
+  });
+
+  it('rejects an unknown message and a local echo without sending a reaction', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x'});
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const client = start({
+      fetch: async (input, init) => {
+        if (init?.method === 'PUT' && /\/send\/m\.room\.message\//.test(String(input))) {
+          await held;
+        }
+        return homeserver.fetch(input, init);
+      },
+    });
+    await ready(client);
+    client.selectRoom('!a:x');
+
+    const missing = await outcome(client.cancelResponse('$missing'));
+    expect(missing).toBeInstanceOf(Error);
+    expect(String(missing)).not.toContain('first-access');
+    client.sendText('Still sending');
+    const echo = await until(
+      client,
+      (state) => state.timeline?.messages.at(-1)?.status === 'sending',
+    );
+    const localId = echo.timeline?.messages.at(-1)?.id ?? '';
+    expect(localId.startsWith('~')).toBe(true);
+    let localFailure: unknown;
+    try {
+      localFailure = await outcome(client.cancelResponse(localId));
+      expect(reactionRequests(homeserver)).toHaveLength(0);
+    } finally {
+      release();
+    }
+    expect(localFailure).toBeInstanceOf(Error);
+    expect(String(localFailure)).not.toContain('first-access');
+    await until(client, sent('Still sending'));
+    expect(reactionRequests(homeserver)).toHaveLength(0);
+  });
+
+  it('does not duplicate a stop reaction already loaded from another session', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({id: '!a:x'});
+    const original = homeserver.addEvent('!a:x', {sender: agent, body: 'Thinking...'});
+    homeserver.addEvent('!a:x', {
+      type: 'm.reaction',
+      sender: alice,
+      content: {
+        'm.relates_to': {
+          rel_type: 'm.annotation',
+          event_id: original.event_id,
+          key: STOP_REACTION_KEY,
+        },
+      },
+    });
+    const client = start();
+    await ready(client);
+    client.selectRoom('!a:x');
+
+    await client.cancelResponse(original.event_id);
+    expect(reactionRequests(homeserver)).toHaveLength(0);
+    expect(homeserver.reactions('!a:x')).toHaveLength(1);
+  });
+
+  it('changes neither notifications, unread counters nor the read marker when own reaction arrives', async () => {
+    const {homeserver, start} = setup();
+    const candidates: NotificationCandidate[] = [];
+    homeserver.addRoom({
+      id: '!a:x',
+      name: 'Alpha',
+      events: [{sender: bob, body: 'Question'}],
+    });
+    const original = homeserver.rooms.get('!a:x')?.events.findLast(
+      (event) => event.content.body === 'Question',
+    );
+    expect(original).toBeDefined();
+    const client = start({onNotification: (candidate) => candidates.push(candidate)});
+    await ready(client);
+    client.selectRoom('!a:x');
+    client.markRead();
+    await vi.waitFor(() =>
+      expect(homeserver.rooms.get('!a:x')?.readUpTo?.eventId).toBe(original!.event_id),
+    );
+
+    // Model a counter which arrived after the visible question was read. Neither
+    // that counter-only update nor the reaction may choose a new read marker.
+    const settle = driveMarkRead(client);
+    homeserver.setUnread('!a:x', 1);
+    await until(client, (state) => state.rooms[0]?.unreadCount === 1);
+    const readsBefore = readRequests(homeserver).length;
+    await client.cancelResponse(original!.event_id);
+    await settle(50);
+
+    expect(candidates).toEqual([]);
+    expect(homeserver.rooms.get('!a:x')?.unread).toBe(1);
+    expect(client.state.getSnapshot().rooms.find((room) => room.id === '!a:x')?.unreadCount).toBe(1);
+    expect(readRequests(homeserver)).toHaveLength(readsBefore);
+    expect(homeserver.rooms.get('!a:x')?.readUpTo?.eventId).toBe(original!.event_id);
   });
 });
 

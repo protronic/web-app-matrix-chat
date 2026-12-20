@@ -3,6 +3,7 @@ import {MAX_CARDS_PER_MESSAGE, messageCards} from '../../src/files/cards';
 import {permanentLink} from '../../src/files/permalink';
 import type {FileReference} from '../../src/files/reference';
 import type {Message, MessageKind} from '../../src/matrix/types';
+import {MARKDOWN_MAX_LENGTH} from '../../src/ui/markdown';
 
 const base = 'https://cloud.example.org';
 const reference: FileReference = {
@@ -112,6 +113,37 @@ describe('file cards from permanent links', () => {
         cards: [],
       });
     }
+  });
+
+  it('uses Markdown links but not addresses in code blocks or raw HTML', () => {
+    const first = 'storage$space!one';
+    const second = 'storage$space!two';
+    const firstLink = permanentLink(base, first);
+    const secondLink = permanentLink(base, second);
+    const text = [
+      `[Report](${firstLink})`,
+      '',
+      '```text',
+      secondLink,
+      '```',
+      '',
+      secondLink,
+      '',
+      `<a href="${permanentLink(base, 'storage$space!raw')}">raw</a>`,
+    ].join('\n');
+    expect(messageCards(message('text', {text, formatted: true}), base)).toEqual({
+      text,
+      cards: [{id: first}, {id: second}],
+    });
+  });
+
+  it('keeps the plain-text card fallback when Markdown exceeds its safety limit', () => {
+    const id = 'storage$space!long';
+    const text = `${'x'.repeat(MARKDOWN_MAX_LENGTH + 1)} ${permanentLink(base, id)}`;
+    expect(messageCards(message('text', {text, formatted: true}), base)).toEqual({
+      text,
+      cards: [{id}],
+    });
   });
 
   it('never throws for malformed runtime input', () => {
