@@ -1,4 +1,5 @@
 import type {FileReference} from '../files/reference';
+import type {ReplyModeSnapshot} from './mindroom';
 
 /** A new message or invitation that may be worth a browser notification. Plain data. */
 export type NotificationCandidate = {
@@ -177,6 +178,8 @@ export type SpaceRoomSnapshot = {
   members: SpaceRoomMember[];
   /** Levels needed for each action, including the defaults of the Matrix spec. */
   required: {invite: number; kick: number; name: number; powerLevels: number};
+  /** Present only when the caller explicitly requested the MindRoom setting. */
+  replyMode?: ReplyModeSnapshot;
 };
 
 export type ChatState = {

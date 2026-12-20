@@ -74,10 +74,15 @@ function until(
 
 const ready = (client: ChatClient) => until(client, (state) => state.connection === 'ready');
 
-function stateEvent(homeserver: MockHomeserver, roomId: string, type: string) {
+function stateEvent(
+  homeserver: MockHomeserver,
+  roomId: string,
+  type: string,
+  stateKey = '',
+) {
   return homeserver
     .roomState(roomId)
-    .find((event) => event.type === type && event.state_key === '');
+    .find((event) => event.type === type && event.state_key === stateKey);
 }
 
 function member(homeserver: MockHomeserver, roomId: string, userId: string) {
@@ -252,6 +257,41 @@ describe('space room creation and snapshots', () => {
     ]);
   });
 
+  it('adds the exact mentions setting to initial state and reads it only on request', async () => {
+    const {homeserver, start} = setup();
+    const client = start();
+    await ready(client);
+
+    const roomId = await client.createSpaceRoom({
+      aliasName: 'oc-space-reply-mode',
+      name: 'Assistant project',
+      invite: [],
+      moderators: [],
+      replyMode: 'mentions',
+    });
+    const request = homeserver.requests.find(
+      (candidate) => candidate.method === 'POST' && candidate.url.endsWith('/createRoom'),
+    );
+    const body = JSON.parse(request?.body ?? '{}') as {
+      initial_state?: Array<Record<string, unknown>>;
+    };
+    expect(body.initial_state).toContainEqual({
+      type: 'io.mindroom.room_settings',
+      state_key: 'reply_mode',
+      content: {value: 'mentions'},
+    });
+    expect(
+      stateEvent(homeserver, roomId, 'io.mindroom.room_settings', 'reply_mode')?.content,
+    ).toEqual({value: 'mentions'});
+
+    expect((await client.roomSnapshot(roomId))?.replyMode).toBeUndefined();
+    expect((await client.roomSnapshot(roomId, true))?.replyMode).toEqual({
+      exists: true,
+      content: {value: 'mentions'},
+      required: 50,
+    });
+  });
+
   it('rejects a taken alias and makes the mock reject creators in version-12 users', async () => {
     const {homeserver, start} = setup();
     homeserver.addRoom({id: '!taken:x', alias: 'oc-space-taken'});
@@ -389,6 +429,48 @@ describe('space room reconciliation writes', () => {
       (state) => state.rooms.find((room) => room.id === '!manage:x')?.name === 'New name',
     );
     expect((await client.roomSnapshot('!manage:x'))?.name).toBe('New name');
+  });
+
+  it('writes the exact reply mode with its state key and reports event-level overrides', async () => {
+    const {homeserver, start} = setup();
+    homeserver.addRoom({
+      id: '!reply-mode:x',
+      creator: bob,
+      roomVersion: '12',
+      members: {
+        [alice]: {membership: 'join', displayName: 'Alice', powerLevel: 50},
+        [bob]: {membership: 'join', displayName: 'Bob'},
+      },
+      powerLevels: {
+        users_default: 0,
+        state_default: 70,
+        events: {'io.mindroom.room_settings': 50},
+      },
+    });
+    const client = start();
+    await ready(client);
+
+    expect((await client.roomSnapshot('!reply-mode:x'))?.replyMode).toBeUndefined();
+    expect((await client.roomSnapshot('!reply-mode:x', true))?.replyMode).toEqual({
+      exists: false,
+      content: undefined,
+      required: 50,
+    });
+
+    await client.setReplyMode('!reply-mode:x', 'mentions');
+    const write = homeserver.requests.find(
+      (request) =>
+        request.method === 'PUT' &&
+        decodeURIComponent(new URL(request.url).pathname).endsWith(
+          '/rooms/!reply-mode:x/state/io.mindroom.room_settings/reply_mode',
+        ),
+    );
+    expect(write).toBeDefined();
+    expect(JSON.parse(write?.body ?? '{}')).toEqual({value: 'mentions'});
+    expect(
+      stateEvent(homeserver, '!reply-mode:x', 'io.mindroom.room_settings', 'reply_mode')
+        ?.content,
+    ).toEqual({value: 'mentions'});
   });
 
   it('changes only the requested user entries and removes level zero', async () => {
@@ -533,6 +615,10 @@ describe('space room reconciliation writes', () => {
       errcode: 'M_FORBIDDEN',
       httpStatus: 403,
     });
+    await expect(client.setReplyMode('!forbidden:x', 'mentions')).rejects.toMatchObject({
+      errcode: 'M_FORBIDDEN',
+      httpStatus: 403,
+    });
     expect(stateEvent(homeserver, '!forbidden:x', 'm.room.name')?.content).toEqual({
       name: 'Unchanged',
     });
@@ -564,6 +650,7 @@ describe('space room methods after stop', () => {
     await expect(client.removeMember('!space:x', bob)).rejects.toThrow('stopped');
     await expect(client.setMemberLevels('!space:x', {[bob]: 50})).rejects.toThrow('stopped');
     await expect(client.setRoomName('!space:x', 'Stopped')).rejects.toThrow('stopped');
+    await expect(client.setReplyMode('!space:x', 'mentions')).rejects.toThrow('stopped');
     expect(homeserver.requests).toHaveLength(requestCount);
   });
 });

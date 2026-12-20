@@ -26,6 +26,7 @@ function actual(overrides: Partial<RoomActual> = {}): RoomActual {
     ownPowerLevel: moderatorLevel,
     members: [{userId: own, membership: 'join', powerLevel: moderatorLevel}],
     required: {invite: 50, kick: 50, name: 50, powerLevels: 50},
+    replyMode: {exists: true, content: {value: 'mentions'}, required: 50},
     ...overrides,
   };
 }
@@ -38,7 +39,15 @@ function desired(overrides: Partial<RoomDesired> = {}): RoomDesired {
   };
 }
 
-const noChanges: ReconcilePlan = {invite: [], remove: [], powerLevels: {}, name: null};
+const noChanges: ReconcilePlan = {
+  invite: [],
+  assistantInvite: [],
+  remove: [],
+  powerLevels: {},
+  name: null,
+  replyMode: null,
+  incomplete: false,
+};
 
 describe('planReconcile', () => {
   it('returns an empty plan when name, members and levels already match', () => {
@@ -246,7 +255,7 @@ describe('planReconcile', () => {
 
     expect(planReconcile(wanted, room)).toEqual({
       ...noChanges,
-      invite: [mistral],
+      assistantInvite: [mistral],
       remove: [derivedAssistant],
       powerLevels: {[claude]: 0},
     });
@@ -277,6 +286,107 @@ describe('planReconcile', () => {
     });
     const wanted = desired({assistantIds: [claude, mistral]});
     expect(planReconcile(wanted, room)).toEqual(noChanges);
+  });
+
+  it('plans a missing mentions setting and holds assistant invitations separately', () => {
+    const room = actual({
+      replyMode: {exists: false, content: undefined, required: 50},
+    });
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        {userId: bob, manager: false},
+      ],
+      assistantIds: [mistral, claude],
+    });
+
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      invite: [bob],
+      assistantInvite: [claude, mistral].sort(),
+      replyMode: 'mentions',
+    });
+  });
+
+  it('does not write an already correct setting, even without write permission', () => {
+    const room = actual({
+      replyMode: {exists: true, content: {value: 'mentions'}, required: 51},
+    });
+    const wanted = desired({assistantIds: [claude]});
+
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      assistantInvite: [claude],
+    });
+  });
+
+  it.each([
+    ['another mode', {value: 'auto'}],
+    ['an additional field', {value: 'mentions', extra: true}],
+    ['a non-object value', null],
+  ])('replaces a setting with %s', (_name, content) => {
+    const room = actual({replyMode: {exists: true, content, required: 50}});
+    const wanted = desired({assistantIds: [claude]});
+
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      assistantInvite: [claude],
+      replyMode: 'mentions',
+    });
+  });
+
+  it('blocks only assistant invitations when a missing setting is not writable', () => {
+    const room = actual({
+      replyMode: {exists: false, content: undefined, required: 51},
+    });
+    const wanted = desired({
+      members: [
+        {userId: own, manager: true},
+        {userId: bob, manager: false},
+      ],
+      assistantIds: [claude, mistral],
+    });
+
+    expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
+      invite: [bob],
+      incomplete: true,
+    });
+    expect(
+      planReconcile(desired({assistantIds: [claude, mistral]}), room),
+    ).toEqual({...noChanges, incomplete: true});
+  });
+
+  it('also blocks assistants when a different setting is not writable', () => {
+    const room = actual({
+      replyMode: {exists: true, content: {value: 'auto'}, required: 51},
+    });
+    expect(planReconcile(desired({assistantIds: [claude]}), room)).toEqual({
+      ...noChanges,
+      incomplete: true,
+    });
+  });
+
+  it('fails closed when an assistant snapshot did not include the setting', () => {
+    const room = actual({replyMode: undefined});
+    expect(planReconcile(desired({assistantIds: [claude]}), room)).toEqual({
+      ...noChanges,
+      incomplete: true,
+    });
+  });
+
+  it('does not touch the setting without effectively desired assistants', () => {
+    const room = actual({
+      replyMode: {exists: true, content: {value: 'auto'}, required: 0},
+    });
+    expect(planReconcile(desired(), room)).toEqual(noChanges);
+    const excluded = desired({
+      assistantIds: [derivedAssistant],
+      excludedUserIds: [derivedAssistant],
+    });
+    expect(planReconcile(excluded, room)).toEqual(noChanges);
+    expect(creationPlan(desired(), own).replyMode).toBeNull();
+    expect(creationPlan(excluded, own).replyMode).toBeNull();
   });
 
   it('trims and updates a non-empty name only with moderator and name permission', () => {
@@ -325,6 +435,7 @@ describe('planReconcile', () => {
       ],
     });
     expect(planReconcile(wanted, room)).toEqual({
+      ...noChanges,
       invite: [erin],
       remove: [bob],
       powerLevels: {[dave]: 50, [erin]: 50},
@@ -334,13 +445,16 @@ describe('planReconcile', () => {
 });
 
 describe('isEmptyPlan', () => {
-  it('checks every part of the plan', () => {
-    const empty: ReconcilePlan = {invite: [], remove: [], powerLevels: {}, name: null};
+  it('checks every action in the plan', () => {
+    const empty: ReconcilePlan = {...noChanges};
     expect(isEmptyPlan(empty)).toBe(true);
     expect(isEmptyPlan({...empty, invite: [bob]})).toBe(false);
+    expect(isEmptyPlan({...empty, assistantInvite: [claude]})).toBe(false);
     expect(isEmptyPlan({...empty, remove: [bob]})).toBe(false);
     expect(isEmptyPlan({...empty, powerLevels: {[bob]: 50}})).toBe(false);
     expect(isEmptyPlan({...empty, name: 'Project'})).toBe(false);
+    expect(isEmptyPlan({...empty, replyMode: 'mentions'})).toBe(false);
+    expect(isEmptyPlan({...empty, incomplete: true})).toBe(false);
   });
 });
 
@@ -358,6 +472,7 @@ describe('creationPlan', () => {
     expect(creationPlan(wanted, own)).toEqual({
       invite: [bob, carol, dave].sort(),
       moderators: [bob, dave],
+      replyMode: null,
     });
   });
 
@@ -375,10 +490,15 @@ describe('creationPlan', () => {
     expect(creationPlan(wanted, own)).toEqual({
       invite: [bob, claude, mistral].sort(),
       moderators: [bob],
+      replyMode: 'mentions',
     });
   });
 
   it('returns empty arrays for an empty desired membership', () => {
-    expect(creationPlan(desired({members: []}), own)).toEqual({invite: [], moderators: []});
+    expect(creationPlan(desired({members: []}), own)).toEqual({
+      invite: [],
+      moderators: [],
+      replyMode: null,
+    });
   });
 });

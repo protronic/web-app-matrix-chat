@@ -48,11 +48,20 @@ const actual: RoomActual = {
     {userId: mistral, membership: 'join', powerLevel: 0},
   ],
   required: {invite: 50, kick: 50, name: 50, powerLevels: 50},
+  replyMode: {exists: true, content: {value: 'mentions'}, required: 50},
 };
 
 function expectSamePlans(desired: RoomDesired, legacy: RoomDesired): void {
-  expect(planReconcile(desired, actual)).toEqual(planReconcile(legacy, actual));
+  const uncheckedActual: RoomActual = {
+    ...actual,
+    replyMode: {exists: true, content: {value: 'auto'}, required: 0},
+  };
+  const plan = planReconcile(desired, uncheckedActual);
+  expect(plan).toEqual(planReconcile(legacy, uncheckedActual));
+  expect(plan.replyMode).toBeNull();
+  expect(plan.incomplete).toBe(false);
   expect(creationPlan(desired, own)).toEqual(creationPlan(legacy, own));
+  expect(creationPlan(desired, own).replyMode).toBeNull();
 }
 
 describe('spaceRoomDesired', () => {
@@ -73,12 +82,16 @@ describe('spaceRoomDesired', () => {
     expect(creationPlan(desired, own)).toEqual({
       invite: [claude, mistral].sort(),
       moderators: [],
+      replyMode: 'mentions',
     });
     expect(planReconcile(desired, actual)).toEqual({
       invite: [],
+      assistantInvite: [],
       remove: [derived],
       powerLevels: {[claude]: 0},
       name: null,
+      replyMode: null,
+      incomplete: false,
     });
   });
 
@@ -143,7 +156,7 @@ describe('spaceRoomDesired', () => {
     expect(desired.assistantIds).toBeUndefined();
     expect(desired.excludedUserIds).toEqual([derived]);
     expectSamePlans(desired, legacy);
-    expect(creationPlan(desired, own)).toEqual({invite: [], moderators: []});
+    expect(creationPlan(desired, own)).toEqual({invite: [], moderators: [], replyMode: null});
   });
 
   it('revalidates settings passed directly to the pure planning boundary', () => {
@@ -158,7 +171,7 @@ describe('spaceRoomDesired', () => {
       });
       expect(desired.assistantIds).toBeUndefined();
       expect(desired.excludedUserIds).toEqual([derived]);
-      expect(creationPlan(desired, own)).toEqual({invite: [], moderators: []});
+      expect(creationPlan(desired, own)).toEqual({invite: [], moderators: [], replyMode: null});
     }
   });
 });

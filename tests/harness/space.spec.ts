@@ -22,6 +22,11 @@ const assistantOptions = {
   assistantUser: 'KieXT',
   assistantMatrixIds: JSON.stringify([claude, mistral]),
 };
+const replyModeState = {
+  type: 'io.mindroom.room_settings',
+  state_key: 'reply_mode',
+  content: {value: 'mentions'},
+};
 
 const panelUrl = (options: Record<string, string> = {}) =>
   chatUrl({panel: 'space', spaceId, spaceName: 'Project', ...options});
@@ -57,6 +62,20 @@ function roomWrites(homeserver: MockHomeserver) {
       request.method !== 'GET' && path.startsWith('/_matrix/client/') && !path.endsWith('/filter')
     );
   });
+}
+
+function createdRoomSettings(homeserver: MockHomeserver) {
+  const requests = roomWrites(homeserver).filter(
+    (request) =>
+      request.method === 'POST' && new URL(request.url).pathname.endsWith('/createRoom'),
+  );
+  expect(requests).toHaveLength(1);
+  const body = JSON.parse(requests[0].body ?? '{}') as {
+    initial_state?: Array<Record<string, unknown>>;
+  };
+  return (body.initial_state ?? []).filter(
+    (event) => event.type === 'io.mindroom.room_settings',
+  );
 }
 
 async function send(page: Page, text: string) {
@@ -107,6 +126,7 @@ test('a manager sets up the room, invites the members and sends a message', asyn
   await expect(page.getByTestId('matrix-chat-conversation')).toBeVisible();
   await expect.poll(() => homeserver.createdRooms).toHaveLength(1);
   const roomId = homeserver.createdRooms[0];
+  expect(createdRoomSettings(homeserver)).toEqual([]);
   expect(member(homeserver, roomId, bob)).toMatchObject({membership: 'invite', powerLevel: 0});
   expect(member(homeserver, roomId, carol)).toMatchObject({membership: 'invite', powerLevel: 50});
 
@@ -138,6 +158,7 @@ test('setup invites configured assistants at level zero and never the derived ac
   await expect(panel(page)).toHaveAttribute('data-state', 'member');
   await expect.poll(() => homeserver.createdRooms).toHaveLength(1);
   const roomId = homeserver.createdRooms[0];
+  expect(createdRoomSettings(homeserver)).toEqual([replyModeState]);
   expect(member(homeserver, roomId, claude)).toMatchObject({
     membership: 'invite',
     powerLevel: 0,
@@ -184,6 +205,32 @@ test('reconciliation invites assistants and keeps an existing one after a modera
   await signInToChat(page);
   await expect(panel(page)).toHaveAttribute('data-state', 'member');
   await expect(panel(page)).toHaveAttribute('data-reconcile', 'done');
+
+  const replyModeWrites = homeserver.requests
+    .map((request, index) => ({request, index}))
+    .filter(
+      ({request}) =>
+        request.method === 'PUT' &&
+        decodeURIComponent(new URL(request.url).pathname).endsWith(
+          '/rooms/!assistants:x/state/io.mindroom.room_settings/reply_mode',
+        ),
+    );
+  expect(replyModeWrites).toHaveLength(1);
+  expect(JSON.parse(replyModeWrites[0].request.body ?? '{}')).toEqual({value: 'mentions'});
+  const replyModeIndex = replyModeWrites[0].index;
+  const assistantInvites = homeserver.requests
+    .map((request, index) => ({request, index}))
+    .filter(({request}) => {
+      if (request.method !== 'POST') return false;
+      const path = decodeURIComponent(new URL(request.url).pathname);
+      if (!path.endsWith('/rooms/!assistants:x/invite')) return false;
+      const body = JSON.parse(request.body ?? '{}') as {user_id?: string};
+      return body.user_id === claude || body.user_id === mistral;
+    });
+  expect(assistantInvites.length).toBeGreaterThan(0);
+  for (const invite of assistantInvites) {
+    expect(replyModeIndex).toBeLessThan(invite.index);
+  }
 
   expect(member(homeserver, '!assistants:x', mistral)).toMatchObject({
     membership: 'invite',

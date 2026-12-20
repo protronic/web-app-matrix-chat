@@ -1,3 +1,9 @@
+import {
+  replyModeContents,
+  type ReplyMode,
+  type ReplyModeSnapshot,
+} from '../matrix/mindroom';
+
 export const moderatorLevel = 50;
 
 export type RoomActual = {
@@ -10,6 +16,8 @@ export type RoomActual = {
     powerLevel: number;
   }>;
   required: {invite: number; kick: number; name: number; powerLevels: number};
+  /** Read only when assistants are desired; absent otherwise or before an opted-in snapshot. */
+  replyMode?: ReplyModeSnapshot;
 };
 
 export type RoomDesired = {
@@ -22,10 +30,17 @@ export type RoomDesired = {
 };
 
 export type ReconcilePlan = {
+  /** Ordinary invitations, independent of the assistant reply-mode setting. */
   invite: string[];
+  /** Assistant invitations; the caller holds these until any planned setting write succeeds. */
+  assistantInvite: string[];
   remove: string[];
   powerLevels: Record<string, number>;
   name: string | null;
+  /** Setting to write before assistant invitations, or null when no write is needed. */
+  replyMode: ReplyMode | null;
+  /** The setting is not correct and the signed-in user cannot replace it. */
+  incomplete: boolean;
 };
 
 type ActualMember = RoomActual['members'][number];
@@ -37,6 +52,16 @@ function compareStrings(left: string, right: string): number {
 
 function sorted(values: Iterable<string>): string[] {
   return [...new Set(values)].sort(compareStrings);
+}
+
+function desiredAssistantIds(desired: RoomDesired): string[] {
+  const excluded = new Set(desired.excludedUserIds ?? []);
+  return sorted((desired.assistantIds ?? []).filter((userId) => !excluded.has(userId)));
+}
+
+/** Whether at least one configured assistant should actually become a room member. */
+export function hasDesiredAssistants(desired: RoomDesired): boolean {
+  return desiredAssistantIds(desired).length > 0;
 }
 
 function desiredMembers(desired: RoomDesired): Map<string, DesiredMember> {
@@ -51,8 +76,7 @@ function desiredMembers(desired: RoomDesired): Map<string, DesiredMember> {
       manager: previous?.manager || member.manager,
     });
   }
-  for (const userId of desired.assistantIds ?? []) {
-    if (excluded.has(userId)) continue;
+  for (const userId of desiredAssistantIds(desired)) {
     // Apply bots after ordinary members: a coinciding manager grant must never
     // promote a configured assistant, regardless of duplicate input order.
     members.set(userId, {userId, manager: false});
@@ -79,16 +103,49 @@ function actualMembers(actual: RoomActual): Map<string, ActualMember> {
   return members;
 }
 
+function hasExactMentionsContent(snapshot: ReplyModeSnapshot | undefined): boolean {
+  if (!snapshot?.exists || typeof snapshot.content !== 'object' || snapshot.content === null) {
+    return false;
+  }
+  if (Array.isArray(snapshot.content)) return false;
+  const content = snapshot.content as Record<string, unknown>;
+  const expected = replyModeContents.mentions;
+  return (
+    Object.keys(content).length === Object.keys(expected).length &&
+    Object.entries(expected).every(
+      ([key, value]) => Object.hasOwn(content, key) && content[key] === value,
+    )
+  );
+}
+
 /** Computes the changes needed to bring a room closer to the space membership. */
 export function planReconcile(desired: RoomDesired, actual: RoomActual): ReconcilePlan {
   const wanted = desiredMembers(desired);
   const current = actualMembers(actual);
   const moderator = actual.ownPowerLevel >= moderatorLevel;
+  const assistantIds = new Set(desiredAssistantIds(desired));
+  const assistantsDesired = assistantIds.size > 0;
+  const replyModeNeeded = assistantsDesired && !hasExactMentionsContent(actual.replyMode);
+  const canWriteReplyMode =
+    assistantsDesired &&
+    actual.replyMode !== undefined &&
+    actual.ownPowerLevel >= actual.replyMode.required;
+  // Without a correct setting, inviting an assistant could send every message to
+  // its model provider. An unreadable snapshot also fails closed.
+  const incomplete = replyModeNeeded && !canWriteReplyMode;
+  const replyMode: ReplyMode | null =
+    replyModeNeeded && canWriteReplyMode ? 'mentions' : null;
 
   const invite: string[] = [];
+  const assistantInvite: string[] = [];
   if (actual.ownPowerLevel >= actual.required.invite) {
     for (const userId of wanted.keys()) {
-      if (!current.has(userId)) invite.push(userId);
+      if (current.has(userId)) continue;
+      if (assistantIds.has(userId)) {
+        if (!incomplete) assistantInvite.push(userId);
+      } else {
+        invite.push(userId);
+      }
     }
   }
 
@@ -145,28 +202,34 @@ export function planReconcile(desired: RoomDesired, actual: RoomActual): Reconci
 
   return {
     invite: sorted(invite),
+    assistantInvite: sorted(assistantInvite),
     remove: sorted(remove),
     powerLevels: Object.fromEntries(
       [...powerLevels].sort(([left], [right]) => compareStrings(left, right)),
     ),
     name,
+    replyMode,
+    incomplete,
   };
 }
 
 export function isEmptyPlan(plan: ReconcilePlan): boolean {
   return (
     plan.invite.length === 0 &&
+    plan.assistantInvite.length === 0 &&
     plan.remove.length === 0 &&
     Object.keys(plan.powerLevels).length === 0 &&
-    plan.name === null
+    plan.name === null &&
+    plan.replyMode === null &&
+    !plan.incomplete
   );
 }
 
-/** Returns the invitations and initial moderator levels for a new room. */
+/** Returns the invitations, initial moderator levels and settings for a new room. */
 export function creationPlan(
   desired: RoomDesired,
   ownUserId: string,
-): {invite: string[]; moderators: string[]} {
+): {invite: string[]; moderators: string[]; replyMode: ReplyMode | null} {
   const members = desiredMembers(desired);
   const invite: string[] = [];
   const moderators: string[] = [];
@@ -179,5 +242,9 @@ export function creationPlan(
     if (member.manager) moderators.push(userId);
   }
 
-  return {invite: sorted(invite), moderators: sorted(moderators)};
+  return {
+    invite: sorted(invite),
+    moderators: sorted(moderators),
+    replyMode: hasDesiredAssistants(desired) ? 'mentions' : null,
+  };
 }

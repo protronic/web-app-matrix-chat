@@ -3,7 +3,12 @@ import {createStore, type ReadableStore} from '../matrix/store';
 import {spaceRoomAlias, spaceRoomAliasName} from './alias';
 import {spaceRoomDesired, type SpaceAssistantConfig} from './assistants';
 import {readSpaceMembers, type SpaceDirectory, type SpaceMembers} from './members';
-import {creationPlan, isEmptyPlan, planReconcile} from './reconcile';
+import {
+  creationPlan,
+  hasDesiredAssistants,
+  isEmptyPlan,
+  planReconcile,
+} from './reconcile';
 
 export type SpaceChatStatus =
   | 'loading'
@@ -188,9 +193,10 @@ export function createSpaceChat(options: SpaceChatOptions): SpaceChat {
     if (!active(ticket)) return;
     patch(ticket, {canManage: desired.ownManager});
 
+    const roomDesired = desiredRoom(desired);
     let actual;
     try {
-      actual = await options.client.roomSnapshot(roomId);
+      actual = await options.client.roomSnapshot(roomId, hasDesiredAssistants(roomDesired));
     } catch {
       patch(ticket, {reconcile: 'partial'});
       return;
@@ -201,19 +207,39 @@ export function createSpaceChat(options: SpaceChatOptions): SpaceChat {
       return;
     }
 
-    const plan = planReconcile(desiredRoom(desired), actual);
+    const plan = planReconcile(roomDesired, actual);
     if (isEmptyPlan(plan)) {
       patch(ticket, {reconcile: 'done'});
       return;
     }
 
-    let failures = 0;
+    let failures = plan.incomplete ? 1 : 0;
+    let assistantsReady = !plan.incomplete && plan.replyMode === null;
+    if (plan.replyMode !== null) {
+      if (!active(ticket)) return;
+      try {
+        await options.client.setReplyMode(roomId, plan.replyMode);
+        assistantsReady = true;
+      } catch {
+        failures += 1;
+      }
+    }
     for (const userId of plan.invite) {
       if (!active(ticket)) return;
       try {
         await options.client.inviteMember(roomId, userId);
       } catch {
         failures += 1;
+      }
+    }
+    if (assistantsReady) {
+      for (const userId of plan.assistantInvite) {
+        if (!active(ticket)) return;
+        try {
+          await options.client.inviteMember(roomId, userId);
+        } catch {
+          failures += 1;
+        }
       }
     }
     for (const userId of plan.remove) {
@@ -404,6 +430,7 @@ export function createSpaceChat(options: SpaceChatOptions): SpaceChat {
             name: options.space.name,
             invite: creation.invite,
             moderators: creation.moderators,
+            replyMode: creation.replyMode,
           });
           if (!active(current)) return;
           await enterMember(current, roomId, false);

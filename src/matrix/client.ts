@@ -4,12 +4,19 @@ import type {
   MatrixEvent,
   Room,
   RoomNameState,
+  StateEvents,
 } from 'matrix-js-sdk/lib/matrix.js';
 import type {RoomPowerLevelsEventContent} from 'matrix-js-sdk/lib/@types/state_events.js';
 import type {FetchLike} from '../auth/oidc';
 import {fileReferenceContent, type FileReference} from '../files/reference';
 import {type AccessTokenSource, createAuthorizedFetch} from './authFetch';
 import {findDirectRoom, localpart} from './direct';
+import {
+  replyModeContents,
+  replyModeStateKey,
+  roomSettingsEventType,
+  type ReplyMode,
+} from './mindroom';
 import {describeEvent, STOP_REACTION_KEY} from './messages';
 import {formatRoomMemberNames} from './roomName';
 import {createStore, type ReadableStore} from './store';
@@ -73,15 +80,22 @@ export type ChatClient = {
     name: string;
     invite: string[];
     moderators: string[];
+    /** Adds the corresponding MindRoom setting to `initial_state`. */
+    replyMode?: ReplyMode | null;
   }): Promise<string>;
-  /** Members, levels and raw name of a joined room; null if the user has not joined it. */
-  roomSnapshot(roomId: string): Promise<SpaceRoomSnapshot | null>;
+  /**
+   * Members, levels and raw name of a joined room; null if the user has not joined it.
+   * The MindRoom reply mode is read only when explicitly requested.
+   */
+  roomSnapshot(roomId: string, includeReplyMode?: boolean): Promise<SpaceRoomSnapshot | null>;
   inviteMember(roomId: string, userId: string): Promise<void>;
   /** Kicks a member or withdraws an invitation. */
   removeMember(roomId: string, userId: string): Promise<void>;
   /** Changes only these user entries; level 0 removes an entry. */
   setMemberLevels(roomId: string, levels: Record<string, number>): Promise<void>;
   setRoomName(roomId: string, name: string): Promise<void>;
+  /** Sets MindRoom's room setting to the exact content of the requested mode. */
+  setReplyMode(roomId: string, mode: ReplyMode): Promise<void>;
   /** Fetches older messages of the selected room. Never rejects. */
   loadOlder(): Promise<void>;
   /** Sends a text message to the selected room; it shows at once as `sending`. */
@@ -1049,6 +1063,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     name: string;
     invite: string[];
     moderators: string[];
+    replyMode?: ReplyMode | null;
   }): Promise<string> {
     const running = runningClient();
     const currentSdk = sdk;
@@ -1073,6 +1088,15 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
             state_key: '',
             content: {history_visibility: 'shared'},
           },
+          ...(space.replyMode
+            ? [
+                {
+                  type: roomSettingsEventType,
+                  state_key: replyModeStateKey,
+                  content: {...replyModeContents[space.replyMode]},
+                },
+              ]
+            : []),
         ],
         power_level_content_override: {
           ban: 50,
@@ -1100,7 +1124,10 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     return roomId;
   }
 
-  async function roomSnapshot(roomId: string): Promise<SpaceRoomSnapshot | null> {
+  async function roomSnapshot(
+    roomId: string,
+    includeReplyMode = false,
+  ): Promise<SpaceRoomSnapshot | null> {
     if (stopped) return null;
     const running = runningClient();
     if (ownMembership(roomId) !== 'join') return null;
@@ -1146,6 +1173,9 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     const events = asRecord(powerLevels.content.events);
     const stateDefault = integerOr(powerLevels.content.state_default, 50);
     const requiredFor = (eventType: string): number => integerOr(events[eventType], stateDefault);
+    const replyMode = includeReplyMode
+      ? room.currentState.getStateEvents(roomSettingsEventType, replyModeStateKey)
+      : null;
     const nameContent = asRecord(
       room.currentState.getStateEvents(roomNameEventType, '')?.getContent(),
     );
@@ -1161,6 +1191,15 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
         name: requiredFor('m.room.name'),
         powerLevels: requiredFor('m.room.power_levels'),
       },
+      ...(includeReplyMode
+        ? {
+            replyMode: {
+              exists: replyMode !== null,
+              content: replyMode?.getContent(),
+              required: requiredFor(roomSettingsEventType),
+            },
+          }
+        : {}),
     };
   }
 
@@ -1236,6 +1275,24 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
       ensureCurrent(running);
     } catch (error) {
       throw safeMatrixError(error, 'The room name could not be changed');
+    } finally {
+      queueRefresh();
+    }
+  }
+
+  async function setReplyMode(roomId: string, mode: ReplyMode): Promise<void> {
+    const running = runningClient();
+    try {
+      // MindRoom's custom type is not part of the SDK's StateEvents map.
+      await running.sendStateEvent(
+        roomId,
+        roomSettingsEventType as unknown as keyof StateEvents,
+        {...replyModeContents[mode]} as unknown as StateEvents[keyof StateEvents],
+        replyModeStateKey,
+      );
+      ensureCurrent(running);
+    } catch (error) {
+      throw safeMatrixError(error, 'The assistant reply mode could not be changed');
     } finally {
       queueRefresh();
     }
@@ -1462,6 +1519,7 @@ export function startChatClient(options: ChatClientOptions): ChatClient {
     removeMember,
     setMemberLevels,
     setRoomName,
+    setReplyMode,
 
     async loadOlder() {
       const room = selectedRoom();

@@ -313,8 +313,16 @@ sich die App dort selbst (ohne Secret).
   Text. Links sind nur `http`/`https`; Bilder werden nicht geladen, sondern als Link gezeigt.
   Geschrieben wird nur reiner Text. Reaktionen sendet die App ausschließlich als 🛑 zum Abbrechen
   einer Agenten-Antwort; andere Reaktionen werden nicht angezeigt.
-- **Assistenten und Modellanbieter:** Assistenten antworten in Space-Räumen nur auf eine Ansprache
-  wie `@claude` oder `@mistral`. Ist ein Assistent im Raum, gehen angesprochene Nachrichten samt
+- **Assistenten und Modellanbieter:** Die App stellt Space-Räume mit gewünschten Assistenten auf
+  „nur bei Ansprache“ (zum Beispiel `@claude` oder `@mistral`). Dazu setzt sie das Matrix-State-Event
+  `io.mindroom.room_settings` mit State-Key `reply_mode` auf exakt `{"value":"mentions"}`:
+  beim Anlegen über `initial_state` und vor
+  Assistenten-Einladungen beim Abgleich. Fehlt der Zustand oder weicht er ab und darf die App ihn
+  nicht schreiben, blockiert sie Assistenten-Einladungen; der Abgleich ist dann nur teilweise
+  erfolgreich, die übrigen Schritte laufen weiter. Ohne gewünschte Assistenten liest oder schreibt
+  die App diesen Zustand nicht. Ein Raum-Administrator kann den Modus über den MindRoom-Befehl
+  `!reply_mode` ändern; der nächste Abgleich mit gewünschten Assistenten setzt ihn bei Schreibrecht
+  wieder auf `mentions` zurück. Ist ein Assistent im Raum, gehen angesprochene Nachrichten samt
   dem von MindRoom mitgeschickten Verlauf an den Anbieter des Modells. Die App steuert weder diese
   Datenübertragung noch die Modellauswahl von MindRoom.
 - **Popup-Blocker:** Blockiert der Browser das Anmeldefenster, bittet die App darum, Pop-ups für

@@ -125,14 +125,32 @@ function stateEvent(
   homeserver: ReturnType<typeof createMockHomeserver>,
   roomId: string,
   type: string,
+  stateKey = '',
 ) {
-  return homeserver.roomState(roomId).find((event) => event.type === type && event.state_key === '');
+  return homeserver.roomState(roomId).find(
+    (event) => event.type === type && event.state_key === stateKey,
+  );
 }
 
 const writingRequests = (homeserver: ReturnType<typeof createMockHomeserver>) =>
   homeserver.requests.filter(
     (request) => request.method !== 'GET' && !new URL(request.url).pathname.endsWith('/filter'),
   );
+
+function replyModeWrites(
+  homeserver: ReturnType<typeof createMockHomeserver>,
+  roomId: string,
+) {
+  return homeserver.requests
+    .map((request, index) => ({request, index}))
+    .filter(
+      ({request}) =>
+        request.method === 'PUT' &&
+        decodeURIComponent(new URL(request.url).pathname).endsWith(
+          `/rooms/${roomId}/state/io.mindroom.room_settings/reply_mode`,
+        ),
+    );
+}
 
 describe('space chat opening', () => {
   it('shows unreachable and continues when the homeserver recovers', async () => {
@@ -270,6 +288,9 @@ describe('space chat creation', () => {
     expect(homeserver.createdRooms).toEqual([roomId]);
     expect(await client.resolveAlias(alias)).toBe(roomId);
     expect(stateEvent(homeserver, roomId, 'm.room.name')?.content).toEqual({name: 'Project'});
+    expect(
+      stateEvent(homeserver, roomId, 'io.mindroom.room_settings', 'reply_mode'),
+    ).toBeUndefined();
     expect(member(homeserver, roomId, alice)).toMatchObject({membership: 'join'});
     expect(member(homeserver, roomId, bob)).toMatchObject({membership: 'invite', powerLevel: 0});
     expect(member(homeserver, roomId, carol)).toMatchObject({membership: 'invite', powerLevel: 50});
@@ -292,6 +313,9 @@ describe('space chat creation', () => {
     const state = await spaceState(chat, 'member');
     const roomId = state.roomId;
     expect(roomId).toBeTruthy();
+    expect(
+      stateEvent(homeserver, roomId, 'io.mindroom.room_settings', 'reply_mode')?.content,
+    ).toEqual({value: 'mentions'});
     expect(member(homeserver, roomId, claude)).toMatchObject({
       membership: 'invite',
       powerLevel: 0,
@@ -426,6 +450,18 @@ describe('space chat reconciliation', () => {
       (state) => state.status === 'member' && state.reconcile === 'done',
     );
 
+    const settingsWrites = replyModeWrites(homeserver, '!assistants:x');
+    expect(settingsWrites).toHaveLength(1);
+    expect(JSON.parse(settingsWrites[0].request.body ?? '{}')).toEqual({value: 'mentions'});
+    const assistantInvite = homeserver.requests.findIndex((request) => {
+      if (request.method !== 'POST' || !request.url.endsWith('/invite')) return false;
+      return (JSON.parse(request.body ?? '{}') as {user_id?: string}).user_id === mistral;
+    });
+    expect(assistantInvite).toBeGreaterThan(settingsWrites[0].index);
+    expect(
+      stateEvent(homeserver, '!assistants:x', 'io.mindroom.room_settings', 'reply_mode')
+        ?.content,
+    ).toEqual({value: 'mentions'});
     expect(member(homeserver, '!assistants:x', mistral)).toMatchObject({
       membership: 'invite',
       powerLevel: 0,
@@ -445,6 +481,7 @@ describe('space chat reconciliation', () => {
     expect(member(homeserver, '!assistants:x', mistral)).toMatchObject({
       membership: 'invite',
     });
+    expect(replyModeWrites(homeserver, '!assistants:x')).toHaveLength(1);
   });
 
   it('removes configured assistants when their OpenCloud account is not a space member', async () => {
@@ -471,6 +508,7 @@ describe('space chat reconciliation', () => {
     expect(member(homeserver, '!assistants-removed:x', mistral)).toMatchObject({
       membership: 'leave',
     });
+    expect(replyModeWrites(homeserver, '!assistants-removed:x')).toEqual([]);
   });
 
   it('continues after a failed assistant invitation and reports a partial result', async () => {
@@ -496,6 +534,86 @@ describe('space chat reconciliation', () => {
     expect(member(homeserver, '!assistant-partial:x', mistral)).toMatchObject({
       membership: 'invite',
     });
+  });
+
+  it('blocks assistants without reply-mode permission but continues ordinary invitations', async () => {
+    const {homeserver, start, open} = setup([
+      {userId: 'alice-id', role: 'manager'},
+      {userId: 'assistant-id', role: 'viewer'},
+      {userId: 'carol-id', role: 'viewer'},
+    ]);
+    homeserver.addRoom({
+      id: '!reply-forbidden:x',
+      alias,
+      name: 'Project',
+      creator: bob,
+      roomVersion: '12',
+      members: {
+        [alice]: {membership: 'join', displayName: 'Alice', powerLevel: 50},
+        [bob]: {membership: 'join', displayName: 'Bob'},
+      },
+      powerLevels: {
+        users_default: 0,
+        invite: 0,
+        kick: 50,
+        state_default: 50,
+        events: {
+          'm.room.name': 50,
+          'm.room.power_levels': 50,
+          'io.mindroom.room_settings': 51,
+        },
+      },
+    });
+    const client = start();
+    await ready(client);
+    const chat = open(client, undefined, 'Project', assistantConfig);
+    await waitFor(chat.state, (state) => state.reconcile === 'partial');
+
+    expect(replyModeWrites(homeserver, '!reply-forbidden:x')).toEqual([]);
+    expect(member(homeserver, '!reply-forbidden:x', claude)).toBeUndefined();
+    expect(member(homeserver, '!reply-forbidden:x', mistral)).toBeUndefined();
+    expect(member(homeserver, '!reply-forbidden:x', carol)).toMatchObject({
+      membership: 'invite',
+    });
+  });
+
+  it('skips assistant invitations after a failed reply-mode write and continues', async () => {
+    const {homeserver, start, open} = setup([
+      {userId: 'alice-id', role: 'manager'},
+      {userId: 'assistant-id', role: 'viewer'},
+      {userId: 'carol-id', role: 'viewer'},
+    ]);
+    homeserver.addRoom({
+      id: '!reply-failed:x',
+      alias,
+      name: 'Project',
+      creator: alice,
+      roomVersion: '12',
+      powerLevels: {
+        invite: 0,
+        kick: 50,
+        state_default: 50,
+        events: {'m.room.name': 50, 'm.room.power_levels': 50},
+      },
+    });
+    homeserver.failNextMatching(/\/state\/io\.mindroom\.room_settings\/reply_mode$/, 403, {
+      errcode: 'M_FORBIDDEN',
+      error: 'No',
+    });
+    const client = start();
+    await ready(client);
+    const chat = open(client, undefined, 'Project', assistantConfig);
+    await waitFor(chat.state, (state) => state.reconcile === 'partial');
+
+    expect(replyModeWrites(homeserver, '!reply-failed:x')).toHaveLength(1);
+    expect(member(homeserver, '!reply-failed:x', claude)).toBeUndefined();
+    expect(member(homeserver, '!reply-failed:x', mistral)).toBeUndefined();
+    expect(member(homeserver, '!reply-failed:x', carol)).toMatchObject({
+      membership: 'invite',
+    });
+    expect(
+      stateEvent(homeserver, '!reply-failed:x', 'io.mindroom.room_settings', 'reply_mode'),
+    ).toBeUndefined();
   });
 
   it('as non-moderator only invites and leaves levels, former members and name alone', async () => {
